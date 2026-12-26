@@ -2,17 +2,10 @@
 <h1 align="center">Codex-VMapi</h1>
 <p align="center"><strong>面向个人使用的 Codex 隔离网关与管理控制台</strong></p>
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v1.0.3-4F46E5?style=flat&amp;labelColor=172B42&amp;logo=github&amp;logoColor=white" alt="版本 v1.0.3"></a>
-  <a href="#快速启动"><img src="https://img.shields.io/badge/macOS-Lima-475569?style=flat&amp;labelColor=172B42&amp;logo=apple&amp;logoColor=white" alt="macOS · Lima"></a>
-  <a href="#快速启动"><img src="https://img.shields.io/badge/Windows%2011-WSL%202-0078D4?style=flat&amp;labelColor=172B42" alt="Windows 11 · WSL 2"></a>
-  <a href="#项目特点"><img src="https://img.shields.io/badge/Docker-Isolated-0369A1?style=flat&amp;labelColor=172B42&amp;logo=docker&amp;logoColor=38BDF8" alt="Docker 环境隔离"></a>
-  <a href="#在线更新"><img src="https://img.shields.io/badge/Updates-Online-047857?style=flat&amp;labelColor=172B42&amp;logo=git&amp;logoColor=6EE7B7" alt="在线更新"></a>
-</p>
-<p align="center">
-  <a href="#项目特点"><img src="https://img.shields.io/badge/Codex-CLI-0F766E?style=flat&amp;labelColor=172B42" alt="官方 Codex CLI"></a>
-  <a href="#项目特点"><img src="https://img.shields.io/badge/Browser-Chrome%20%2B%20Firefox-C2410C?style=flat&amp;labelColor=172B42&amp;logo=firefoxbrowser&amp;logoColor=FDBA74" alt="独立浏览器 Chrome 或 Firefox"></a>
-  <a href="#添加账号通行密钥"><img src="https://img.shields.io/badge/Passkey-KeePassXC-4D7C0F?style=flat&amp;labelColor=172B42&amp;logo=keepassxc&amp;logoColor=BEF264" alt="KeePassXC 通行密钥管理器"></a>
-  <a href="#项目特点"><img src="https://img.shields.io/badge/Stream-SSE%20%2B%20WebSocket-7C3AED?style=flat&amp;labelColor=172B42" alt="SSE 和 WebSocket 流式响应"></a>
+  <a href="#快速启动"><img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2011-0078D4?style=flat-square&amp;labelColor=555555" alt="Platform: macOS | Windows 11"></a>
+  <a href="#源码导览"><img src="https://img.shields.io/badge/Language-JS%20%2B%20TS%20%2B%20Go-00599C?style=flat-square&amp;labelColor=555555&amp;logo=javascript&amp;logoColor=white" alt="Language: JS + TS + Go"></a>
+  <a href="web/package.json"><img src="https://img.shields.io/badge/Framework-React%2019-38C753?style=flat-square&amp;labelColor=555555&amp;logo=react&amp;logoColor=61DAFB" alt="Framework: React 19"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-1.0.3-F5A623?style=flat-square&amp;labelColor=555555" alt="Release: 1.0.3"></a>
 </p>
 <p align="center">
   <a href="#项目特点">项目特点</a> ·
