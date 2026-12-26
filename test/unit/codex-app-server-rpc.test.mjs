@@ -46,7 +46,7 @@ test('official process uses app-server initialization and preserves its returned
   const initialized = f.sent[0]
   assert.equal(initialized.method, 'initialize')
   assert.deepEqual(initialized.params, {
-    clientInfo: { name: 'Codex-VMapi', title: 'Codex-VMapi', version: '1.0.0' },
+    clientInfo: { name: 'vmapi', title: 'vmapi', version: '1.0.0' },
     capabilities: { experimentalApi: true, requestAttestation: false, mcpServerOpenaiFormElicitation: false,
       optOutNotificationMethods: null },
   })

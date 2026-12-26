@@ -1,7 +1,7 @@
 import { spawn as spawnProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 
-export const CODEX_BRIDGE_NAME = 'Codex-VMapi'
+export const CODEX_BRIDGE_NAME = 'vmapi'
 
 export const codexError = (code, message, status = 502, extra = {}) =>
   Object.assign(new Error(message), { code, status, ...extra })

@@ -1,5 +1,9 @@
 # Codex-VMapi
 
+## 未发布
+
+- 登录和推理共用的 Codex 桥接器将客户端名称与显示标题声明为 `vmapi`。项目和控制台仍使用 `Codex-VMapi`。
+
 ## 1.0.3 — 2026-12-26
 
 - 桌面启动入口调整为 macOS 和 Windows 11，移除 Linux 主机直装入口。

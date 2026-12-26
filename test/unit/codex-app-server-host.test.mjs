@@ -698,7 +698,7 @@ test('restored tool results with trailing developer context continue without inv
 
 async function pendingContext(t, ids = ['a']) {
   const f = fixture(t)
-  f.rpc.start = async () => ({ userAgent: 'Codex-VMapi/0.177.3 (Linux) unknown (Codex-VMapi; 1.0.0)' })
+  f.rpc.start = async () => ({ userAgent: 'vmapi/0.177.3 (Linux) unknown (vmapi; 1.0.0)' })
   const tools = [{ type: 'function', name: 'echo' }]
   const request = (input, extra = {}, options) => f.host.request({ operation: 'responses', thread_id: 'context',
     body: { model: 'test', tools, input, ...extra } }, options)
@@ -790,7 +790,7 @@ test('uncertain context injection never submits results or retries on the same t
 for (const reason of ['rejected', 'settings', 'version']) {
   test(`live tool context falls back without duplicate replies on ${reason}`, async t => {
     const f = await pendingContext(t)
-    if (reason === 'version') f.rpc.start = async () => ({ userAgent: 'Codex-VMapi/0.169.0 (Linux)' })
+    if (reason === 'version') f.rpc.start = async () => ({ userAgent: 'vmapi/0.169.0 (Linux)' })
     const original = f.rpc.call.bind(f.rpc)
     f.rpc.call = async (method, params) => {
       const result = await original(method, params)
@@ -1105,7 +1105,7 @@ test('Astra tool replies with a disabled placeholder inherit the pending Persist
 test('Astra Persistent accepts 95 history items plus assistant, custom call, output and queued user input', async t => {
   const { toCodexResponses } = await import('../../src/lib/protocol/codex-convert.mjs')
   const f = fixture(t)
-  f.rpc.start = async () => ({ userAgent: 'Codex-VMapi/0.177.3 (Linux)' })
+  f.rpc.start = async () => ({ userAgent: 'vmapi/0.177.3 (Linux)' })
   const model = 'gpt-6.3-astra'
   const request = (input, meta) => f.host.request({ operation: 'responses', thread_id: 'long-astra',
     body: toCodexResponses('openai.responses', {

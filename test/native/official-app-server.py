@@ -463,7 +463,7 @@ def main():
                 assert metadata.get('thread_source') == 'user', metadata
                 assert metadata.get('turn_trigger') == ('exec' if args.mode == 'cli' else 'user'), metadata
                 if args.astra_media:
-                    assert wire['headers'].get('originator') == 'Codex-VMapi'
+                    assert wire['headers'].get('originator') == 'vmapi'
                     assert metadata.get('reasoning_effort') == 'persistent'
                     if wire is wires[0]:
                         parts = [p for item in wire['body']['input'] if item.get('role') == 'user'
@@ -474,7 +474,7 @@ def main():
                         assert [p['audio_url'] for p in parts if p['type'] == 'input_audio'] == [
                             'data:audio/wav;base64,' + clip['audio']]
                 else:
-                    assert wire['headers'].get('originator') == ('codex_exec' if args.mode == 'cli' else 'Codex-VMapi'), wire['headers']
+                    assert wire['headers'].get('originator') == ('codex_exec' if args.mode == 'cli' else 'vmapi'), wire['headers']
                     assert 'vm2api' not in wire['headers'].get('user-agent', '').lower()
                     if args.mode != 'cli':
                         assert 'vm2api' not in json.dumps(records).lower(), 'gateway identity leaked into captured upstream requests'

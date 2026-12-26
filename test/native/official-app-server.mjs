@@ -22,7 +22,7 @@ const clientInput = (tools, text) => process.env.TEST_REPEAT_DECLARATIONS === '1
   : [user(text)]
 try {
   await host.start()
-  const identityVersion = /^Codex-VMapi\/([0-9.]+).*\(Codex-VMapi; 1\.0\.0\)$/.exec(host.identity.userAgent)
+  const identityVersion = /^vmapi\/([0-9.]+).*\(vmapi; 1\.0\.0\)$/.exec(host.identity.userAgent)
   assert.ok(identityVersion, 'official identity must retain the bridge name and integration version')
   assert.equal(identityVersion[1], process.env.TEST_CODEX_BINARY_VERSION || '0.177.3')
   if (mode === 'blocked') {
