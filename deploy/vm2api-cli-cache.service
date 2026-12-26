@@ -1,0 +1,19 @@
+[Unit]
+Description=Reclaim cold pages from vm2api official CLI checksum reads
+After=codex-vmapi.service
+Requisite=codex-vmapi.service
+ConditionPathExists=/opt/codex-vmapi/.runtime/native-client-release.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/codex-vmapi/scripts/host/reclaim-cli-cache.py
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=60
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+MemoryMax=96M

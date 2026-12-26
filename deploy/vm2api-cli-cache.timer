@@ -1,0 +1,11 @@
+[Unit]
+Description=Check vm2api CLI file cache periodically
+PartOf=codex-vmapi.service
+
+[Timer]
+OnActiveSec=6min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=codex-vmapi.service

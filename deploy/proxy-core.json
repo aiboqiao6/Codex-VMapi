@@ -1,0 +1,12 @@
+{
+  "version": "v1.19.33",
+  "project": "https://github.com/MetaCubeX/mihomo",
+  "source": "https://github.com/MetaCubeX/mihomo/tree/v1.19.33",
+  "license": "GPL-3.0",
+  "assets": {
+    "linux-amd64": { "asset": "mihomo-linux-amd64-compatible-v1.19.33.gz", "sha256": "386508bfb1c72c43b6a0eda73708ecdce82546581b0ebcb16366c53757c622b6" },
+    "linux-arm64": { "asset": "mihomo-linux-arm64-v1.19.33.gz", "sha256": "ba408b317080ee265c46cb923a50018c1b82cbd708551cdd46a1e3e307396187" },
+    "darwin-amd64": { "asset": "mihomo-darwin-amd64-v1.19.33.gz", "sha256": "551ae54ef8d77a5e21f7a8185a59b441fb13a0fb0514fcdef5ca2816f6f50015" },
+    "darwin-arm64": { "asset": "mihomo-darwin-arm64-v1.19.33.gz", "sha256": "060b64b0f2c9a310831db0fe4adb2878de67bfa606c311813c1f13966aa504b6" }
+  }
+}

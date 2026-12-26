@@ -1,0 +1,9 @@
+#!/bin/sh
+# vm2api pool-chat launcher
+if command -v pool-chat >/dev/null 2>&1; then
+  exec pool-chat "$@"
+fi
+if [ -x "$HOME/.local/bin/pool-chat" ]; then
+  exec "$HOME/.local/bin/pool-chat" "$@"
+fi
+exec node "$(dirname "$0")/../../../cli.mjs" "$@"

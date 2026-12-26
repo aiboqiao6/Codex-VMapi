@@ -1,0 +1,4 @@
+interface:
+  display_name: "GPT Pool Chat"
+  short_description: "Native Codex tools with persistent GPT pool tasks"
+  default_prompt: "Use $pool-chat to run a local Codex task with tools and continue it using the same conversation ID."

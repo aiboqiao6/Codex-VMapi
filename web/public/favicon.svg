@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" fill="none">
+  <title>Codex-VMapi</title>
+  <defs>
+    <linearGradient id="tile" x2=".8" y2="1">
+      <stop stop-color="#152c46"/>
+      <stop offset="1" stop-color="#060e20"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".85" y1=".08" x2=".2" y2=".94">
+      <stop stop-color="#77ffde"/>
+      <stop offset=".55" stop-color="#28d5ed"/>
+      <stop offset="1" stop-color="#4285ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#tile)"/>
+  <path d="M8 15h12l15 29-4 7h-5Z" fill="#effaff"/>
+  <path d="m22 43 7-11 6 12-4 7h-5Z" fill="#8eabed"/>
+  <path d="M26 51 44 15h12L38 51Z" fill="url(#fold)"/>
+  <path d="m27 15 11 0-5.5 11Z" fill="#61f5d4"/>
+</svg>

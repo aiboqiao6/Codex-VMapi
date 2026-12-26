@@ -1,0 +1,21 @@
+[Unit]
+Description=Codex-VMapi host control plane
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/codex-vmapi
+Environment=PATH=/opt/codex-vmapi/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/codex-vmapi/node/bin/node /opt/codex-vmapi/scripts/start-host.mjs
+ExecStopPost=/opt/codex-vmapi/node/bin/node /opt/codex-vmapi/scripts/stop-host-accounts.mjs --if-requested
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=240
+KillMode=control-group
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+web/package.json
+web/pnpm-lock.yaml
+web/src
+web/public
+web/index.html
+web/vite.config.ts
+web/tsconfig.json
+web/tsconfig.app.json
+web/tsconfig.node.json

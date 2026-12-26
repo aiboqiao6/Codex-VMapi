@@ -1,0 +1,11 @@
+**
+!deploy/
+!deploy/codex-account.Dockerfile
+!.runtime/
+!.runtime/official-codex/
+!.runtime/official-codex/codex-package.tar.zst
+!src/
+!src/lib/
+!src/lib/transport/
+!src/lib/transport/codex-app-server-*.mjs
+!src/lib/transport/codex-native-server.mjs

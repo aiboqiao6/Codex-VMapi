@@ -1,0 +1,60 @@
+{
+  "policies": {
+    "DisableAppUpdate": true,
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisablePrivateBrowsing": true,
+    "DontCheckDefaultBrowser": true,
+    "OfferToSaveLogins": false,
+    "SanitizeOnShutdown": false,
+    "Cookies": { "ExpireAtSessionEnd": false, "Locked": true },
+    "DNSOverHTTPS": { "Enabled": false, "Locked": true },
+    "Proxy": {
+      "Mode": "manual", "Locked": true,
+      "HTTPProxy": "127.0.0.1:18991", "SSLProxy": "127.0.0.1:18991",
+      "UseHTTPProxyForAllProtocols": true,
+      "Passthrough": "localhost,127.0.0.1,[::1]"
+    },
+    "ExtensionSettings": {
+      "keepassxc-browser@keepassxc.org": {
+        "installation_mode": "force_installed",
+        "install_url": "file:///opt/extensions/keepassxc-browser.xpi"
+      },
+      "uBlock0@raymondhill.net": {
+        "installation_mode": "force_installed",
+        "install_url": "file:///opt/extensions/ublock-origin.xpi"
+      }
+    },
+    "3rdparty": {
+      "Extensions": {
+        "keepassxc-browser@keepassxc.org": { "settings": { "passkeys": true } }
+      }
+    },
+    "Preferences": {
+      "privacy.sanitize.sanitizeOnShutdown": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown.cookies": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown.history": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown.formdata": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown.downloads": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown.offlineApps": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown.siteSettings": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown.sessions": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown_v2.cookiesAndStorage": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown_v2.browsingHistoryAndDownloads": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown_v2.historyFormDataAndDownloads": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown_v2.formdata": { "Value": false, "Status": "locked" },
+      "privacy.clearOnShutdown_v2.siteSettings": { "Value": false, "Status": "locked" },
+      "privacy.history.custom": { "Value": true, "Status": "locked" },
+      "xpinstall.signatures.required": { "Value": true, "Status": "locked" },
+      "places.history.enabled": { "Value": true, "Status": "locked" },
+      "browser.privatebrowsing.autostart": { "Value": false, "Status": "locked" },
+      "browser.startup.page": { "Value": 3, "Status": "locked" },
+      "network.proxy.failover_direct": { "Value": false, "Status": "locked" },
+      "network.dns.disableIPv6": { "Value": false, "Status": "locked" },
+      "network.trr.mode": { "Value": 5, "Status": "locked" },
+      "network.http.http3.enable": { "Value": false, "Status": "locked" },
+      "geo.enabled": { "Value": false, "Status": "locked" },
+      "media.peerconnection.enabled": { "Value": false, "Status": "locked" }
+    }
+  }
+}

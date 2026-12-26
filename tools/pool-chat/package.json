@@ -1,0 +1,11 @@
+{
+  "name": "@codex-vmapi/pool-chat",
+  "version": "1.2.0",
+  "description": "Durable CLI and SDK bridge from external agents to a codex-vmapi GPT pool",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "pool-chat": "cli.mjs" },
+  "exports": { ".": "./client.mjs", "./codex": "./codex-client.mjs" },
+  "files": ["*.mjs", "README.md", "skill"],
+  "scripts": { "install:local": "node install.mjs" }
+}

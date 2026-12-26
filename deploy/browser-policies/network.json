@@ -1,0 +1,11 @@
+{
+  "DefaultGeolocationSetting": 2,
+  "WebRtcIPHandling": "disable_non_proxied_udp",
+  "WebRtcLocalIpsAllowedUrls": [],
+  "DnsOverHttpsMode": "off",
+  "BuiltInDnsClientEnabled": false,
+  "NetworkPredictionOptions": 2,
+  "QuicAllowed": false,
+  "EnableMediaRouter": false,
+  "PasswordManagerEnabled": false
+}

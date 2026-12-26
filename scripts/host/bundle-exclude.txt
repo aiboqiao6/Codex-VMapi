@@ -1,0 +1,15 @@
+*.kdbx*
+*.key
+*.keyx
+*.pem
+*.db*
+.env*
+.runtime
+.git
+*.enc
+*.dek
+__pycache__
+*.pyc
+.DS_Store
+src/lib/oauth/auth.js
+node_modules
