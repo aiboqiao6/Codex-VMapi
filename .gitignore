@@ -32,8 +32,7 @@ hypervisor/*.env
 **/.env.*
 !.env.example
 *.bak*
-# Build output and slot payloads stay out of git. Go helpers and web/dist build
-# from source; the rest is pinned in deploy/payload.json (npm run fetch:payload).
+# Keep local binaries and build output out of git.
 /bin/
 /share/identity-runtime/
 /web/dist/

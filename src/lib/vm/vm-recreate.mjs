@@ -1,13 +1,12 @@
 /**
- * Factory-reset a slot: keep the registry identity (id / name / kernel /
- * timezone / proxy / seed / concurrency), wipe guest home + credentials,
- * then the caller destroys the container and starts a new one.
+ * Rebuild a stopped slot after the container has been removed. Official
+ * accounts keep their mounted homes intact unless a fresh identity is requested.
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { validTimezone } from '../core/timezone.mjs'
 import { hasBoundExit } from './egress.mjs'
-import { atomicWriteJson, invalidateVmSlotReadCache } from './vm-file.mjs'
+import { atomicWriteJson, invalidateVmSlotReadCache, isValidVmId } from './vm-file.mjs'
 import { defaultSeedPolicy } from '../protocol/seed-policy.mjs'
 import { writeSlotSeedFiles } from './slot-seed.mjs'
 import { manualScheduleLevelOf } from '../pool/credential-weight.mjs'
@@ -23,6 +22,8 @@ import {
   writeGuestMachineIdFile,
 } from '../identity/workstation-fingerprint.mjs'
 import { assignComputerFingerprint } from '../identity/slot-computer.mjs'
+import { usesOfficialNativeCodex } from '../transport/codex-native-mode.mjs'
+import { installNativeAccountRelease } from '../transport/codex-native-release.mjs'
 
 const KEEP_HOME = [
   'cli-home/.claude/credentials.json',
@@ -61,9 +62,7 @@ export function wipeSlotHome(projectRoot, id, { keepData = false } = {}) {
       copyKept(src, dest)
     }
   }
-  try {
-    fs.rmSync(home, { recursive: true, force: true })
-  } catch {}
+  fs.rmSync(home, { recursive: true, force: true })
   if (stash) {
     for (const rel of KEEP_HOME) {
       const src = path.join(stash, rel)
@@ -84,7 +83,7 @@ export function wipeSlotHome(projectRoot, id, { keepData = false } = {}) {
 export function seedFreshCliHome(projectRoot, vm) {
   const written = writeSlotSeedFiles(projectRoot, vm)
   // A baked slot image carries its binaries; no .kin copy in the home.
-  if (!slotHost(vm).bakedKernel) {
+  if (!usesOfficialNativeCodex(vm) && !slotHost(vm).bakedKernel) {
     try {
       materializeWrapCli(projectRoot, vm)
     } catch {}
@@ -104,6 +103,19 @@ function keptAccount(prev) {
 
 export function buildRecreatedVmRecord(prev, generated, { mode = 'traits' } = {}) {
   const keep = mode === 'keep'
+  if (keep && usesOfficialNativeCodex(prev)) {
+    const next = {
+      ...prev,
+      status: 'stopped',
+      updated_at: new Date().toISOString(),
+      runtime: { type: 'docker' },
+      policy: { ...prev.policy, inflight: 0 },
+      codex: keptAccount(prev).codex || {},
+      hardware_restart_required: false,
+    }
+    if (prev.browser_environment?.schema === 1) next.browser_environment = pendingBrowser(prev.browser_environment)
+    return next
+  }
   const pack = keep
     ? {
         ...(prev?.fingerprint && typeof prev.fingerprint === 'object' ? prev.fingerprint : {}),
@@ -173,15 +185,41 @@ export function buildRecreatedVmRecord(prev, generated, { mode = 'traits' } = {}
   if (!keep || next.schedule_disabled_reason) next.schedulable = false
   if (keep && !next.schedule_disabled_reason) next.schedulable = prev.schedulable !== false
   stampVmKind(next, prev)
+  if (usesOfficialNativeCodex(prev)) {
+    next.codex_backend = prev.codex_backend
+    next.native_handoff_required = prev.native_handoff_required
+    next.machine = prev.machine
+    if (prev.browser_environment?.schema === 1) next.browser_environment = pendingBrowser(prev.browser_environment)
+  }
   if (keep && account.codex) next.codex = account.codex
   else if (keep) next.claude = account.claude
   return next
 }
 
+// Carry the selected image, never the deleted container or its network.
+function pendingBrowser({ schema, kernel, name, version, arch, image, binary, network_policy }) {
+  return { schema, kernel, name, version, arch, image, binary, network_policy, state: 'pending' }
+}
+
 export function recreateVmFiles(projectRoot, prev, { mode = 'traits' } = {}) {
-  if (!projectRoot || !prev?.id) throw new Error('projectRoot and vm id required')
+  if (!projectRoot || typeof prev?.id !== 'string' || !isValidVmId(prev.id))
+    throw new Error('projectRoot and vm id required')
+  if (mode !== 'keep' && mode !== 'traits') throw new TypeError('Invalid reset mode')
   const keep = mode === 'keep'
-  wipeSlotHome(projectRoot, prev.id, { keepData: keep })
+  const keepHomes = keep && usesOfficialNativeCodex(prev)
+  const slots = path.join(projectRoot, 'vms')
+  const home = path.join(slots, prev.id)
+  for (const dir of [slots, home]) {
+    const stat = fs.lstatSync(dir, { throwIfNoEntry: false })
+    if (stat && !stat.isDirectory()) throw new Error('账号路径必须是普通目录')
+  }
+  if (keepHomes) {
+    // Sockets and process state are disposable. Browser profiles and passkey databases are not.
+    fs.rmSync(path.join(home, 'run'), { recursive: true, force: true })
+    invalidateVmSlotReadCache(projectRoot, prev.id)
+  } else {
+    wipeSlotHome(projectRoot, prev.id, { keepData: keep })
+  }
   const generated = keep
     ? null
     : assignComputerFingerprint(projectRoot, prev, {
@@ -191,6 +229,7 @@ export function recreateVmFiles(projectRoot, prev, { mode = 'traits' } = {}) {
   const vmPath = path.join(projectRoot, 'vms', `${prev.id}.json`)
   atomicWriteJson(vmPath, vm, { mode: 0o600 })
   if (vm.fingerprint?.guest_machine_id) writeGuestMachineIdFile(projectRoot, vm.id, vm.fingerprint.guest_machine_id)
-  seedFreshCliHome(projectRoot, vm)
+  if (!keepHomes) seedFreshCliHome(projectRoot, vm)
+  installNativeAccountRelease(projectRoot, vm)
   return { vm, vmPath, mode: keep ? 'keep' : 'traits' }
 }

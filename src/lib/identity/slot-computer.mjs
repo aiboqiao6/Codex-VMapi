@@ -1,112 +1,98 @@
-/**
- * One computer per slot, created by the closed kin-computer binary before the
- * guest starts. The algorithm and device codes stay in that binary.
- * Hostname and the 32-bit machine-id come from the directory it writes.
- * device_id stays a control-plane 64-bit value and is never the SMBIOS UUID.
- */
-import { execFileSync } from 'node:child_process'
+/** One persistent, locally provisioned Docker identity per account. */
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { runtimeKind } from '../vm/runtime-kind.mjs'
-import { atomicWriteJson } from '../vm/vm-file.mjs'
+import { atomicWriteJson, isValidVmId } from '../vm/vm-file.mjs'
 import { generateWorkstationFingerprint, HOSTNAME_RE, MACHINE_ID_RE } from './workstation-fingerprint.mjs'
+import { newContainerFiles } from './container-hardware.mjs'
 
 const MAC_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-
-export function computerBin() {
-  const fromEnv = String(process.env.KIN_COMPUTER_BIN || '').trim()
-  if (fromEnv) return fromEnv
-  return path.join(REPO_ROOT, 'bin', 'kin-computer')
-}
 
 export function fingerprintDir(projectRoot, vmId) {
+  if (typeof projectRoot !== 'string' || !projectRoot || typeof vmId !== 'string' || !isValidVmId(vmId))
+    throw new TypeError('Invalid project root or account id')
   return path.join(projectRoot, 'vms', vmId, 'kvm', 'fingerprint')
 }
 
-function readTrimmed(file) {
-  return fs.readFileSync(file, 'utf8').replace(/\s+/g, '')
+function realDirectory(dir, optional = false) {
+  const stat = fs.lstatSync(dir, { throwIfNoEntry: !optional })
+  if (!stat) return false
+  if (!stat.isDirectory()) throw new Error('设备资料路径必须是普通目录')
+  return true
 }
 
+function readField(dir, file) {
+  const target = path.join(dir, file)
+  if (!fs.lstatSync(target).isFile()) throw new Error('设备资料必须是普通文件')
+  return fs.readFileSync(target, 'utf8').trim()
+}
 
-
+// Older accounts may not have all editable fields. Never regenerate an established identity.
 function containerComputer(dir) {
-  const hostFile = path.join(dir, 'system', 'etc', 'hostname')
-  const midFile = path.join(dir, 'system', 'etc', 'machine-id')
-  const macFile = path.join(dir, 'system', 'hardware', 'mac')
-  const dmi = path.join(dir, 'system', 'dmi', 'id')
-  for (const file of [hostFile, midFile, macFile]) {
-    try {
-      if (!fs.statSync(file).isFile()) return null
-    } catch {
-      return null
-    }
-  }
-  try {
-    if (!fs.statSync(dmi).isDirectory()) return null
-  } catch {
-    return null
-  }
-  const hostname = readTrimmed(hostFile)
-  const guest_machine_id = readTrimmed(midFile).toLowerCase()
-  const mac = readTrimmed(macFile).toLowerCase()
-  if (!HOSTNAME_RE.test(hostname) || !MACHINE_ID_RE.test(guest_machine_id) || !MAC_RE.test(mac)) return null
+  for (const sub of ['system', 'system/etc', 'system/hardware', 'system/dmi', 'system/dmi/id'])
+    realDirectory(path.join(dir, sub))
+  const hostname = readField(dir, 'system/etc/hostname')
+  const guest_machine_id = readField(dir, 'system/etc/machine-id').toLowerCase()
+  const mac = readField(dir, 'system/hardware/mac').toLowerCase()
+  if (!HOSTNAME_RE.test(hostname) || !MACHINE_ID_RE.test(guest_machine_id) || !MAC_RE.test(mac))
+    throw new Error('设备资料格式无效')
   return { hostname, guest_machine_id, mac, dir, kvm: false }
 }
 
-function runChecked(argv, timeout) {
+/** Read without provisioning. A partial directory must not turn into empty Docker bind sources. */
+export function readMountedComputer(projectRoot, vmId) {
+  const dir = fingerprintDir(projectRoot, vmId)
+  let parent = projectRoot
+  for (const part of ['vms', vmId, 'kvm', 'fingerprint']) {
+    parent = path.join(parent, part)
+    if (!realDirectory(parent, true)) return null
+  }
+  const computer = containerComputer(dir)
+  const marker = fs.lstatSync(path.join(dir, 'system/etc/kin-computer'), { throwIfNoEntry: false })
+  if (marker && !marker.isFile() && !marker.isDirectory()) throw new Error('设备资料挂载源无效')
+  return { ...computer, hasMarker: !!marker }
+}
+
+function publishComputer(dir, vm) {
+  const stage = fs.mkdtempSync(path.join(path.dirname(dir), '.fingerprint-'))
   try {
-    execFileSync(argv[0], argv.slice(1), {
-      encoding: 'utf8',
-      timeout,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-  } catch (e) {
-    const detail = String(e.stderr || e.stdout || e.message || e).trim()
-    throw new Error(detail || 'vm-os computer identity failed')
+    for (const [file, value] of Object.entries(newContainerFiles(vm))) {
+      const target = path.join(stage, file)
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(target, String(value) + '\n', { flag: 'wx', mode: 0o600 })
+    }
+    const checked = containerComputer(stage)
+    try {
+      // Same filesystem. Linux and macOS cannot rename over a populated directory.
+      fs.renameSync(stage, dir)
+    } catch (error) {
+      if (!['ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error
+      realDirectory(dir)
+      return { ...containerComputer(dir), created: false }
+    }
+    return { ...checked, dir, created: true }
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true })
   }
 }
 
-/**
- * Read an existing computer. Create it once when the directory has no identity.
- * The binary's vm-id pick is stable, so a second call must not run it again.
- */
 export function ensureSlotComputer(projectRoot, vm) {
-  if (!projectRoot || !vm?.id) throw new Error('projectRoot and vm id required')
+  const dir = fingerprintDir(projectRoot, vm?.id)
   runtimeKind(vm)
-    const dir = fingerprintDir(projectRoot, vm.id)
-  const ready = containerComputer(dir)
-  if (ready) return { ...ready, created: false }
-  
-  const bin = computerBin()
-  if (!fs.existsSync(bin)) {
-    const missing = new Error('计算机服务未安装。放好 kin-computer 后可再次创建，已完成的身份不会重抽。')
-    missing.code = 'computer_service_missing'
-    throw missing
-  }
-  if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
-  fs.mkdirSync(dir, { recursive: true })
   try {
-    runChecked(
-      [bin, 'create', '--runtime', 'docker', '--vm-id', vm.id, '--out', dir],
-      180_000,
-    )
-  } catch (e) {
-    fs.rmSync(dir, { recursive: true, force: true })
-    const failed = new Error(`计算机身份创建失败，目录已清掉，可再次创建：${String(e.message || e).slice(0, 240)}`)
-    failed.code = 'computer_create_failed'
-    throw failed
+    let parent = projectRoot
+    for (const part of ['vms', vm.id, 'kvm']) {
+      parent = path.join(parent, part)
+      fs.mkdirSync(parent, { recursive: true, mode: 0o700 })
+      realDirectory(parent)
+    }
+    if (realDirectory(dir, true) && fs.readdirSync(dir).length) return { ...containerComputer(dir), created: false }
+    return publishComputer(dir, vm)
+  } catch (cause) {
+    const error = new Error('无法初始化账号设备资料，请检查目录权限和文件完整性。', { cause })
+    error.code = 'computer_create_failed'
+    throw error
   }
-  
-  const written = containerComputer(dir)
-  if (!written) {
-    fs.rmSync(dir, { recursive: true, force: true })
-    const incomplete = new Error('计算机身份不完整，目录已清掉，可再次创建。')
-    incomplete.code = 'computer_create_failed'
-    throw incomplete
-  }
-  return { ...written, created: true }
 }
 
 /** Control-plane device_id plus the computer hostname and machine-id. */

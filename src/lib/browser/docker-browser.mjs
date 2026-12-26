@@ -1,4 +1,5 @@
 import { invalidateVmSlotReadCache } from '../vm/vm-file.mjs'
+import { newDeviceIdentifiers } from '../identity/container-hardware.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -94,13 +95,7 @@ export async function stageLegacyDockerBrowser(root, vm, body, proxyPool) {
 }
 
 export function randomHardwareDraft() {
-  const serial = crypto.randomBytes(8).toString('hex')
-  const mac = crypto.randomBytes(6); mac[0] = (mac[0] & 252) | 2
-  return { resources: { memory: '2g', docker_cpus: 2 }, identity: {
-    hostname: 'desktop-' + serial.slice(0, 8), machine_id: crypto.randomBytes(16).toString('hex'),
-    mac: [...mac].map(v => v.toString(16).padStart(2, '0')).join(':'),
-    product_uuid: crypto.randomUUID(), product_serial: serial, disk_serial: crypto.randomBytes(10).toString('hex'),
-  } }
+  return { resources: { memory: '2g', docker_cpus: 2 }, identity: newDeviceIdentifiers() }
 }
 export function assertBrowserContainer(vm, info, namespace) {
   const labels = info?.Config?.Labels

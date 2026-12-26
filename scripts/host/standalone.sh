@@ -41,14 +41,13 @@ install_gateway() {
   [[ ! -e "$service" && "$(systemctl show -p LoadState --value "$unit")" = not-found ]] ||
     fail "发现同名系统服务，已停止安装"
   local cpu node_sha codex_sha arch image firefox chrome tag
-  local version sha computer_sha=a64970838469da0e3b86831212e8f6b0806e3433a65dd062f6556252403c2bb9
+  local version sha
   local deps=(python3 ca-certificates curl git iptables iproute2 xz-utils tzdata zstd openssh-client openssl)
   case "$(uname -m)" in
     aarch64)
       cpu=arm64
       node_sha=0294e8b915ab75f92c7513d2fcb830ae06e10684e6c603e99a87dbf8835389c1
-      codex_sha=5fda5aafa3b0f43462508a58bd711dc4c0847d7918d898ef2f976fce2022715a
-      deps+=(libc6-amd64-cross qemu-user) ;;
+      codex_sha=5fda5aafa3b0f43462508a58bd711dc4c0847d7918d898ef2f976fce2022715a ;;
     x86_64)
       cpu=x64
       node_sha=9749e988f437343b7fa832c69ded82a312e41a03116d766797ac14f6f9eee578
@@ -89,15 +88,6 @@ install_gateway() {
     npm --prefix web run build
   fi
   node scripts/fetch-proxy-core.mjs
-  download https://github.com/dofastted/vm2api/releases/download/payload-2026.10.24-cli-303-sdk/kin-computer \
-    bin/kin-computer.bin "$computer_sha"
-  chmod 755 bin/kin-computer.bin
-  if [[ "$cpu" = arm64 ]]; then
-    printf '%s\n' '#!/bin/sh' 'exec /usr/bin/qemu-x86_64 -L /usr/x86_64-linux-gnu /opt/codex-vmapi/bin/kin-computer.bin "$@"' > bin/kin-computer
-    chmod 755 bin/kin-computer
-  else
-    ln -s kin-computer.bin bin/kin-computer
-  fi
   download "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-package-$(uname -m)-unknown-linux-musl.tar.zst" cli.tar.zst "$codex_sha"
   python3 -B scripts/host/standalone.py official cli.tar.zst "$codex_sha"
   unlink cli.tar.zst
@@ -132,7 +122,7 @@ install_gateway() {
   [[ ! -d "$stage" ]] || fail "目标目录已存在，拒绝覆盖"
   stage=
   cd "$root"
-  for sha in "$node_sha" "$codex_sha" "$computer_sha"; do
+  for sha in "$node_sha" "$codex_sha"; do
     unlink "/var/cache/codex-vmapi/$sha" || echo "无法清理安装缓存 $sha" >&2
   done
 }

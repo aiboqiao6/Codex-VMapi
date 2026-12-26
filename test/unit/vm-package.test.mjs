@@ -1,4 +1,3 @@
-import '../fixtures/kin-computer-test-env.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -13,6 +12,7 @@ import { isLocalEgressProxy } from '../../src/lib/vm/egress.mjs'
 import { buildVmPackage, commitVmPackage, parseVmPackage } from '../../src/lib/vm/vm-package.mjs'
 import { residentCooldownActive } from '../../src/lib/pool/resident-account-policy.mjs'
 import { patchVmRecord } from '../../src/lib/vm/vm-registry.mjs'
+import { ensureSlotComputer } from '../../src/lib/identity/slot-computer.mjs'
 
 function claudePackage(id, token = 'sk-ant-oat01-PACKAGE') {
   return buildVmPackage({
@@ -115,6 +115,9 @@ test('GPT package credential import records a login and starts protection immedi
   const saved = JSON.parse(fs.readFileSync(path.join(root, 'vms', 'vm-codex.json'), 'utf8'))
   assert.equal(saved.codex_backend, 'official_native')
   assert.equal(saved.browser_environment.kernel, 'chrome')
+  const computer = ensureSlotComputer(root, saved)
+  assert.equal(computer.created, false)
+  assert.equal(computer.guest_machine_id, saved.fingerprint.guest_machine_id)
   assert.equal(readCodexAccounts(root, saved.id)[0]?.id_token, 'fixture-id')
   assert.ok(saved.resident_protection.login_at >= now)
   assert.equal(residentCooldownActive(saved), true)
@@ -124,6 +127,7 @@ test('GPT package credential import records a login and starts protection immedi
     projectRoot: root, parsed, mode: 'update', targetId: 'vm-codex', proxyPool: pool,
   })
   assert.equal(recovered.ok, true, recovered.error?.message)
+  assert.deepEqual(ensureSlotComputer(root, recovered.vm), computer)
   assert.equal(recovered.vm.account_health.trigger, 'reauthorization')
   assert.ok(Date.parse(recovered.vm.account_health.next_test_at) >= now + 10_800_000)
 })

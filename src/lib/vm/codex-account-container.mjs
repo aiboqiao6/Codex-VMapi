@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readHostDeployment } from '../core/host-deployment.mjs'
 import { isValidVmId } from './vm-file.mjs'
+import { readMountedComputer } from '../identity/slot-computer.mjs'
 import { slotMemory, slotDockerCpus } from './machine-spec.mjs'
 import { nativeReleaseBridge } from '../transport/codex-native-release.mjs'
 import { accountNetworkAllowed } from '../transport/account-network-hold.mjs'
@@ -81,7 +82,8 @@ export function buildCodexAccountArgs(root, vm, profile, routing = {}) {
   const browser = vm.browser_environment?.schema === 1
   const network = browser && vm.browser_environment.network_name || 'bridge'
   if (!['bridge', browserNetworkName(profile.namespace, 4), browserNetworkName(profile.namespace, 6)].includes(network)) throw new Error('Invalid browser network')
-  return ['docker', 'run', '-d', '--name', name, '--hostname', vm.fingerprint?.hostname || name,
+  const computer = readMountedComputer(path.resolve(root), vm.id)
+  return ['docker', 'run', '-d', '--name', name, '--hostname', computer?.hostname || vm.fingerprint?.hostname || name,
     '--network', network, ...(!browser ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
     '--restart', 'no', '--init', '--read-only',
     '--user', `${uid}:${gid}`,
@@ -102,7 +104,7 @@ export function buildCodexAccountArgs(root, vm, profile, routing = {}) {
     '--mount', `type=bind,src=${base}/run/timezone,dst=/etc/timezone,readonly`,
     ...(browser ? ['--mount', 'type=bind,src=' + base + '/run/browser-resolv.conf,dst=/etc/resolv.conf,readonly'] : []),
     ...(browser ? browserPolicyMounts(root, vm.browser_environment.binary) : []),
-    ...identityArgs(base, vm),
+    ...identityArgs(computer),
     '-e', 'HOME=/home/kincli', '-e', 'CODEX_HOME=/home/kincli/.codex', '-e', `TZ=${vm.timezone || 'UTC'}`,
     '-e', `LANG=${vm.locale || 'en_US.UTF-8'}`, '-e', `LC_ALL=${vm.locale || 'en_US.UTF-8'}`, '-e', `KIN_VM_ID=${vm.id}`,
     ...(browser ? ['--dns', '127.0.0.1'] : ['--dns', '8.8.8.8', '--dns-opt', 'use-vc']), '-w', '/home/kincli',
@@ -158,24 +160,24 @@ function timezonePath(timezone) {
   return file
 }
 
-function identityArgs(base, vm) {
-  const dir = path.join(base, 'kvm/fingerprint')
+function identityArgs(computer) {
+  if (!computer) return []
+  const { dir, mac, hasMarker } = computer
   const etc = path.join(dir, 'system/etc')
-  if (!fs.existsSync(path.join(etc, 'machine-id'))) return []
-  const mac = fs.readFileSync(path.join(dir, 'system/hardware/mac'), 'utf8').trim()
-  if (!/^([a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(mac)) throw new Error('Invalid account computer MAC')
   return ['--mac-address', mac,
     '-v', `${path.join(etc, 'machine-id')}:/etc/machine-id:ro`,
     '-v', `${path.join(etc, 'machine-id')}:/var/lib/dbus/machine-id:ro`,
     '-v', `${dir}:/var/lib/kin-persona:ro`,
     '-v', `${path.join(etc, 'hostname')}:/etc/hostname:ro`,
-    '-v', `${path.join(etc, 'kin-computer')}:/etc/kin-computer:ro`,
+    ...(hasMarker ? ['-v', `${path.join(etc, 'kin-computer')}:/etc/kin-computer:ro`] : []),
     '-v', `${path.join(dir, 'system/dmi/id')}:/etc/kin-dmi:ro`,
     '-v', `${path.join(dir, 'system/hardware')}:/etc/kin-hardware:ro`]
 }
 
 export async function prepareAccountDirectories(root, vm) {
   const { uid, gid } = nativeAccountUid(vm)
+  // Validate account parents before creating homes or changing ownership as root.
+  const computer = readMountedComputer(root, vm.id)
   const base = path.join(root, 'vms', vm.id)
   const { lstat, lchown, mkdir, readdir, writeFile } = fs.promises
   const canChown = process.getuid?.() === 0
@@ -200,7 +202,7 @@ export async function prepareAccountDirectories(root, vm) {
   }
   timezonePath(vm.timezone || 'UTC')
   await writeFile(path.join(base, 'run/timezone'), `${vm.timezone || 'UTC'}\n`, { mode: 0o644 })
-  if (canChown) await own(path.join(base, 'kvm/fingerprint'))
+  if (canChown && computer) await own(computer.dir)
 }
 
 async function inspectOwned(run, name, vm, namespace) {

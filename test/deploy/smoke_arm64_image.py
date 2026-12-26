@@ -41,7 +41,7 @@ for name in ('kin-worker', 'kin-egress'):
 elf(root / 'image-bin' / 'kin-api-kernel', 183, static=True)
 elf(Path('/usr/local/bin/docker'), 183, static=True)
 subprocess.run(['docker', '--version'], check=True, timeout=10)
-for name in ('kin-kernel', 'kin-codex-kernel', 'kin-oauth-auth', 'kin-computer'):
+for name in ('kin-kernel', 'kin-codex-kernel', 'kin-oauth-auth'):
     elf(root / 'image-bin' / name, 62)
 for name in ('kin-kernel', 'kin-codex-kernel'):
     loaded = subprocess.run(['/usr/lib64/ld-linux-x86-64.so.2', '--list', str(root / 'image-bin' / name)],

@@ -1,4 +1,3 @@
-import '../fixtures/kin-computer-test-env.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'

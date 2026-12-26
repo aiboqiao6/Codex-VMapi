@@ -2,11 +2,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { HARDWARE_FIELDS } from '../identity/container-hardware.mjs'
 import { isValidVmId } from './vm-file.mjs'
 import { getVm, patchVmRecord } from './vm-registry.mjs'
 import { nativeAccountName, runNativeAccountOperation, NATIVE_ACCOUNT_ROLE } from './codex-account-container.mjs'
 import { readHostDeployment } from '../core/host-deployment.mjs'
 import { codexLoginActive } from '../transport/codex-login-lock.mjs'
+
+export { HARDWARE_FIELDS }
 
 const exec = promisify(execFile)
 
@@ -31,25 +34,6 @@ async function setContainerCpuQuota(pid, id, cpus) {
   return () => fs.promises.writeFile(file, `${previous}\n`)
 }
 
-export const HARDWARE_FIELDS = Object.freeze({
-  hostname: ['system/etc/hostname', '主机名'],
-  machine_id: ['system/etc/machine-id', 'machine-id'],
-  mac: ['system/hardware/mac', 'MAC 地址'],
-  cpu_brand: ['system/hardware/cpu_brand', 'CPU 名称'],
-  logical_cpus: ['system/hardware/logical_cpus', '逻辑 CPU 数'],
-  physical_cores: ['system/hardware/physical_cores', '物理核心数'],
-  ram_gb: ['system/hardware/ram_gb', '设备内存 GB'],
-  disk_model: ['system/hardware/disk_model', '磁盘型号'],
-  disk_serial: ['system/hardware/disk_serial', '磁盘序列号'],
-  sys_vendor: ['system/dmi/id/sys_vendor', '设备厂商'],
-  product_name: ['system/dmi/id/product_name', '设备型号'],
-  product_serial: ['system/dmi/id/product_serial', '设备序列号'],
-  product_uuid: ['system/dmi/id/product_uuid', '设备 UUID'],
-  board_vendor: ['system/dmi/id/board_vendor', '主板厂商'],
-  board_name: ['system/dmi/id/board_name', '主板型号'],
-  bios_vendor: ['system/dmi/id/bios_vendor', 'BIOS 厂商'],
-  bios_version: ['system/dmi/id/bios_version', 'BIOS 版本'],
-})
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const object = v => !!v && typeof v === 'object' && !Array.isArray(v)
 export function validateDockerHardware(body) {

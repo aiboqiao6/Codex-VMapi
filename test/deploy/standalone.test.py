@@ -105,6 +105,9 @@ class Installation(unittest.TestCase):
         self.assertIn('keepassxc.crx', (self.root / 'extensions/updates.xml').read_text())
 
     def test_start_bundle_and_legacy_entry_points(self):
+        installer = (ROOT / 'scripts/host/standalone.sh').read_text()
+        for legacy in ('kin-computer', 'qemu-x86_64', 'qemu-user', 'dofastted/vm2api/releases'):
+            self.assertNotIn(legacy, installer)
         for path in [*ROOT.glob('*.command'), ROOT / 'scripts/host/install.py',
                      ROOT / 'scripts/host/manage.py', ROOT / 'src/lib/browser/ant-host.mjs',
                      ROOT / 'scripts/start-host.mjs']:
@@ -113,6 +116,9 @@ class Installation(unittest.TestCase):
                                 capture_output=True, check=True)
         with tarfile.open(fileobj=io.BytesIO(result.stdout)) as archive:
             names = set(archive.getnames())
+            self.assertIn('src/lib/identity/slot-computer.mjs', names)
+            self.assertIn('src/lib/identity/container-hardware.mjs', names)
+            self.assertNotIn('scripts/fetch-payload.mjs', names)
             self.assertTrue({'deploy/standalone.Dockerfile', 'deploy/codex-vmapi.service',
                              'scripts/host/standalone.py', 'src/config/routing.json',
                              'scripts/snapshot-ant-extensions.py'}.issubset(names))

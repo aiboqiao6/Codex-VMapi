@@ -18,7 +18,11 @@ export PATH="$HOME/.codex-vmapi/lima-2.2.0/bin:/opt/homebrew/bin:$PATH"
 limactl shell --workdir=/ codex-vmapi
 ```
 
-首次安装会下载并校验 Node.js、Codex CLI、代理核心和上游计算机身份组件，使用 Docker 构建浏览器镜像。源码缺少 `web/dist` 时会自动编译前端。重复启动复用已安装的文件，修改下载目录不会覆盖服务。管理命令只操作带有独立安装标记的部署。
+首次安装会下载并校验 Node.js、Codex CLI 和代理核心，使用 Docker 构建浏览器镜像。源码缺少 `web/dist` 时会自动编译前端。重复启动复用已安装的文件，修改下载目录不会覆盖服务。管理命令只操作带有独立安装标记的部署。
+
+账号的设备资料由 Node.js 在本地生成，沿用 `vms/<账号 ID>/kvm/fingerprint/` 目录和原有只读挂载。升级后旧账号继续使用原值，旧的 `kin-computer` 可执行文件和 `KIN_COMPUTER_BIN` 设置不再生效。`system/etc/kin-computer` 是挂载用的数据文件。新账号使用虚拟设备信息，控制台中的设备资料与 Docker 实际资源配额分开管理。如已有资料损坏，请从该账号的备份恢复，程序不会自动覆盖。
+
+重建前请停止账号容器并备份密钥库。**保留原数据** 会保留官方账号的浏览器目录、密钥库、登录信息和设备资料。**重建新特征** 会清空账号目录并生成新的设备资料，账号保持停止状态，等待重新登录。通过接口调用 `POST /api/panel/vms/:id/reset` 时，请明确传入 `{"mode":"keep"}` 或 `{"mode":"traits"}`，分别对应上述两种操作。省略或传错模式将返回 400。
 
 备份时请停止写入，同时保护 `.runtime/`、`data/`、`vms/` 和 `src/config/routing.json`。账号主目录对应 `vms/<账号 ID>/cli-home/`。密钥库以加密文件形式保存，请分开保管主密码与备份。丢失数据库密钥可能导致已加密的数据无法恢复。
 

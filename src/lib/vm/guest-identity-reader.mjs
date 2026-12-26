@@ -61,7 +61,7 @@ export function parseGuestHardware(raw) {
 // Minimal images (kin-os-arch) ship without `hostname`; `uname -n` is the same nodename.
 // Optional hardware is a final JSON field; missing files/commands must not abort.
 // In a Docker slot /proc and /sys/class/dmi are the host's: the slot computer
-// (kin-computer → /etc/kin-hardware, /etc/kin-dmi) and the container's cgroup
+// (/etc/kin-hardware, /etc/kin-dmi) and the container's cgroup
 // limits come first. KVM guests have neither and read their own /proc and DMI.
 export const READ_IDENTITY = `
 set -eu

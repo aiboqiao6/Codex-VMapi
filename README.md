@@ -20,7 +20,7 @@
 
 | 功能 | 工作方式 | 使用体验 |
 | :--- | :--- | :--- |
-| **账号环境隔离** | 每个账号独占一个 Docker 容器，分别分配用户 ID、`HOME`、`CODEX_HOME` 和进程空间。可按账号限制 CPU、内存和网络出口。 | 账号的文件、登录凭据和会话分别保存。重启一个容器，其他账号可以继续工作。 |
+| **账号环境隔离** | 每个账号独占一个 Docker 容器和独立的 `HOME`、`CODEX_HOME`。网关在本地生成并保存主机名、machine-id、MAC 和设备 UUID。可按账号限制 CPU、内存和网络出口。 | 每个账号的设备资料、登录凭据和会话分别保存。重启容器会复用原有资料。 |
 | **独立浏览器** | 在账号容器内运行 **Chrome 或 Firefox**，每个账号分别保存浏览器配置、Cookie 和站点数据。浏览器与该账号的 Codex 客户端使用同一代理出口。 | 从控制台直接打开对应账号的桌面。多个账号可以同时保持登录，无需切换本机浏览器配置。 |
 | **官方推理** | 网关将请求交给账号容器内的官方 Codex CLI，通过 `codex app-server` 管理会话、流式输出和工具调用。模型推理由 OpenAI 服务端完成。 | 浏览器用于登录授权。授权完成后，即使关闭浏览器，也能继续使用该账号推理。 |
 | **Passkey 管理器** | 容器内的 KeePassXC 通过 KeePassXC-Browser 扩展与独立浏览器连接。每个账号可以使用自己的加密密钥库（`.kdbx`）。 | 可在支持 Passkey 的网站为账号添加、保存和使用通行密钥。密钥库由你创建并解锁。 |
@@ -105,6 +105,7 @@ Passkey 用于登录网站。上一步生成的 API Key 用于客户端调用网
 | 模块 | 代码入口 |
 | --- | --- |
 | 环境隔离 | [容器挂载与权限](src/lib/vm/codex-account-container.mjs) · [代理与地区设置](src/lib/browser/proxy-environment.mjs) · [出站网络规则](src/lib/browser/browser-network.mjs) |
+| 账号设备资料 | [本地生成](src/lib/identity/container-hardware.mjs) · [保存与复用](src/lib/identity/slot-computer.mjs) · [硬件配置管理](src/lib/vm/docker-hardware.mjs) |
 | 独立浏览器 | [容器准备与校验](src/lib/browser/docker-browser.mjs) · [浏览器与登录进程](scripts/browser-environment.py) · [控制台窗口](web/src/features/vm/docker-browser-panel.tsx) |
 | 官方推理 | [客户端发行包校验](src/lib/transport/codex-native-release.mjs) · [启动官方客户端](src/lib/transport/codex-app-server-rpc.mjs) · [会话与工具调用](src/lib/transport/codex-app-server-host.mjs) |
 | Passkey 管理器 | [扩展与浏览器策略](scripts/host/standalone.py) · [KeePassXC 运行环境](deploy/standalone.Dockerfile) |
@@ -112,7 +113,7 @@ Passkey 用于登录网站。上一步生成的 API Key 用于客户端调用网
 
 ## 来源与许可
 
-Codex-VMapi 基于 [dofastted/vm2api](https://github.com/dofastted/vm2api) 的宿主机衍生代码独立维护，与上游及 OpenAI 无官方关联。运行时会从上游下载 `kin-computer` 等外部组件，这些组件的源码不包含在本仓库中。
+Codex-VMapi 基于 [dofastted/vm2api](https://github.com/dofastted/vm2api) 的宿主机衍生代码独立维护，与上游及 OpenAI 无官方关联。macOS 和 Windows 11 独立版使用仓库内的设备资料生成器和 Codex 桥接器，无需下载上游的闭源组件。Codex CLI、Chrome、Firefox、KeePassXC 和代理核心等第三方软件仍按各自许可证提供。
 
 Copyright (c) 2026 vm2api contributors。保留原版 [vm2api License](LICENSE) 和[前端 MIT 许可](web/LICENSE)。上游许可限制商业使用，完整条款以原许可英文文本为准。
 

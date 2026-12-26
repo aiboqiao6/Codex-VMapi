@@ -69,7 +69,7 @@ def main():
                 for relative in ['.runtime/host-deployment.json', '.runtime/host-secrets.json']:
                     archive.add(ROOT / relative, arcname=relative)
             if args.initialize or args.runtime:
-                for name in ['node', 'mihomo', 'kin-computer', 'kin-computer.bin']:
+                for name in ['node', 'mihomo']:
                     binary = ROOT / '.runtime/runtime-linux' / name
                     if not binary.is_file():
                         raise RuntimeError('Prepared Linux runtime missing: ' + name)

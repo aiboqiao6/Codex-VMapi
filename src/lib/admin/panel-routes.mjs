@@ -3274,11 +3274,14 @@ export function createPanelHandler(ctx) {
         const id = p.split('/')[4]
         const vmPath = path.join(cfg.paths.project, 'vms', `${id}.json`)
         if (!fs.existsSync(vmPath)) return json(res, 404, { ok: false, error: { message: 'vm not found' } })
-        const body = await readBody(req, 32 * 1024).catch(() => ({}))
-        const mode = body.mode === 'keep' ? 'keep' : 'traits'
+        const body = await readBody(req, 32 * 1024).catch(() => null)
+        const mode = body?.mode
+        if (mode !== 'keep' && mode !== 'traits')
+          return json(res, 400, { ok: false, error: { code: 'invalid_reset_mode', message: '请选择重建方式' } })
         return await withVmLock(vmPath, async () => {
           if (!fs.existsSync(vmPath)) return json(res, 404, { ok: false, error: { message: 'vm not found' } })
           const prev = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
+          if (prev.id !== id) return json(res, 409, { ok: false, error: { message: '账号记录与目录不匹配' } })
           const gone = await destroySlot(prev)
           if (!gone.ok) {
             return json(res, 500, { ok: false, error: { message: gone.error || 'destroy failed', code: gone.code } })
@@ -3309,6 +3312,20 @@ export function createPanelHandler(ctx) {
               vm: summarizeVm(vm, cfg.paths.project, ctx.routingConfig),
               destroyed: gone.action,
             })
+          }
+          // A new identity has no official credentials until the user logs in again.
+          if (usesOfficialNativeCodex(vm) && !fs.existsSync(path.join(cfg.paths.project, 'vms', id, 'codex-native-home/auth.json'))) {
+            vm = patchVmRecord(cfg.paths.project, id, {
+              status: 'stopped',
+              schedulable: false,
+              schedule_disabled_reason: vm.schedule_disabled_reason || 'no_credential',
+            }) || vm
+            return json(res, 200, panel.ok({
+              vm: summarizeVm(vm, cfg.paths.project, ctx.routingConfig),
+              destroyed: gone.action,
+              recreated: true,
+              mode,
+            }))
           }
           const boot = await startSlotReady(vm, cfg.paths.project, { recreate: true, routing: ctx.routingConfig })
           if (!boot.ok) {

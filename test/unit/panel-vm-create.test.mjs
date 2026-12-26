@@ -1,4 +1,3 @@
-import '../fixtures/kin-computer-test-env.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -50,6 +49,46 @@ function makeCreateHandler(project, body, proxyPool, accountQuota, extra = {}) {
   })
   return { handlePanel, response }
 }
+
+test('fresh rebuild of a stopped official container succeeds and waits for login', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vmapi-reset-'))
+  const previousPath = process.env.PATH
+  t.after(() => {
+    process.env.PATH = previousPath
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  const vm = {
+    id: 'vm-42', family: 'codex', codex_backend: 'official_native', native_handoff_required: false,
+    status: 'stopped', proxy: { id: 'px-local' }, runtime: { type: 'docker', native_namespace: 'test-reset' },
+  }
+  fs.mkdirSync(path.join(root, 'vms'))
+  const record = path.join(root, 'vms/vm-42.json')
+  fs.writeFileSync(record, JSON.stringify(vm))
+  const info = { Id: 'test-id', State: { Running: false }, Config: { Labels: {
+    'vm2api.account': vm.id, 'vm2api.deployment': vm.runtime.native_namespace, 'vm2api.native.role': 'codex-account-v1',
+  } } }
+  fs.writeFileSync(path.join(root, 'docker'), `#!/bin/sh
+case "$*" in
+  "inspect test-reset-42") echo '${JSON.stringify([info])}' ;;
+  "rm test-id") exit 0 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 })
+  process.env.PATH = root
+  const invalid = makeCreateHandler(root, { mode: 'typo' })
+  await invalid.handlePanel({ method: 'POST' }, {}, new URL('http://localhost/api/panel/vms/vm-42/reset'))
+  assert.equal(invalid.response.status, 400)
+  assert.deepEqual(JSON.parse(fs.readFileSync(record, 'utf8')), vm)
+  const { handlePanel, response } = makeCreateHandler(root, { mode: 'traits' })
+  await handlePanel({ method: 'POST' }, {}, new URL('http://localhost/api/panel/vms/vm-42/reset'))
+  assert.equal(response.status, 200, JSON.stringify(response.body))
+  assert.equal(response.body.data.destroyed, 'removed')
+  assert.equal(response.body.data.recreated, true)
+  const saved = JSON.parse(fs.readFileSync(record, 'utf8'))
+  assert.equal(saved.status, 'stopped')
+  assert.equal(saved.schedulable, false)
+  assert.equal(saved.schedule_disabled_reason, 'no_credential')
+})
 
 test('Docker create persists only an explicitly requested CPU quota, never legacy vcpus', async () => {
   for (const machine of [{ vcpus: 4 }, { docker_cpus: 0 }, { docker_cpus: 0.5 }]) {
@@ -282,12 +321,16 @@ test('invalid official package rejects account creation instead of reporting suc
 
 test('create Docker writes custom resources and device fingerprint before returning success',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'docker-custom-create-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
- const {handlePanel,response}=makeCreateHandler(root,{start:false,auto_allocate_proxy:false,hardware:{resources:{memory:'3g',docker_cpus:1.75},identity:{hostname:'custom-workstation',machine_id:'a'.repeat(32),mac:'02:12:34:56:78:90'}}})
+ const {handlePanel,response}=makeCreateHandler(root,{start:false,auto_allocate_proxy:false,hardware:{resources:{memory:'3g',docker_cpus:1.75},identity:{hostname:'custom-workstation',machine_id:'a'.repeat(32),mac:'02:12:34:56:78:90',logical_cpus:'6',ram_gb:'12',board_name:'Test board'}}})
  await handlePanel({method:'POST'},{},new URL('http://localhost/api/panel/vms/create'))
  assert.equal(response.status,200,JSON.stringify(response.body))
  const vm=JSON.parse(fs.readFileSync(path.join(root,'vms',response.body.data.vm.id+'.json')))
  assert.equal(vm.machine.memory,'3g');assert.equal(vm.machine.docker_cpus,1.75);assert.equal(vm.fingerprint.hostname,'custom-workstation')
  assert.equal(fs.readFileSync(path.join(root,'vms',vm.id,'kvm/fingerprint/system/hardware/mac'),'utf8').trim(),'02:12:34:56:78:90')
+ const system=path.join(root,'vms',vm.id,'kvm/fingerprint/system')
+ assert.equal(fs.readFileSync(path.join(system,'hardware/logical_cpus'),'utf8').trim(),'6')
+ assert.equal(Number(fs.readFileSync(path.join(system,'hardware/ram_bytes'))),12 * 2 ** 30)
+ assert.equal(fs.readFileSync(path.join(system,'dmi/id/board_name'),'utf8').trim(),'Test board')
  assert.equal(vm.hardware_restart_required,false)
 })
 

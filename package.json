@@ -21,7 +21,6 @@
     "build:egress": "mkdir -p bin && cd worker && CGO_ENABLED=0 go build -trimpath -o ../bin/kin-egress ./cmd/kin-egress",
     "build:gate": "mkdir -p bin && cd worker && CGO_ENABLED=0 go build -trimpath -o ../bin/kin-slot-gate ./cmd/kin-slot-gate",
     "build:web": "npm --prefix web run build",
-    "fetch:payload": "node scripts/fetch-payload.mjs",
     "fetch:proxy-core": "node scripts/fetch-proxy-core.mjs",
     "test:web": "npm --prefix web test",
     "format": "biome format --write && gofmt -w worker && pnpm -C web format",

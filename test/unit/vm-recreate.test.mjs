@@ -1,4 +1,3 @@
-import '../fixtures/kin-computer-test-env.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -6,6 +5,64 @@ import os from 'node:os'
 import path from 'node:path'
 import { buildRecreatedVmRecord, recreateVmFiles } from '../../src/lib/vm/vm-recreate.mjs'
 import { destroyVmRuntime } from '../../src/lib/vm/vm-runtime.mjs'
+import { assignComputerFingerprint, ensureSlotComputer } from '../../src/lib/identity/slot-computer.mjs'
+
+test('official Docker rebuild keeps the backend and browser, and respects the selected reset mode', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vmapi-recreate-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const prev = {
+    id: 'vm-17',
+    family: 'codex',
+    codex_backend: 'official_native',
+    native_handoff_required: false,
+    machine: { memory: '2g', docker_cpus: 2 },
+    browser_environment: {
+      schema: 1,
+      kernel: 'firefox',
+      state: 'ready',
+      container_id: 'stale',
+      image: 'sha256:' + 'e'.repeat(64),
+      binary: '/opt/browser/firefox/firefox',
+    },
+  }
+  prev.fingerprint = assignComputerFingerprint(root, prev)
+  const auth = path.join(root, 'vms', prev.id, 'codex-native-home/auth.json')
+  fs.mkdirSync(path.dirname(auth))
+  fs.writeFileSync(auth, '{}')
+  const vault = path.join(root, 'vms', prev.id, 'cli-home', 'test.kdbx')
+  fs.mkdirSync(path.dirname(vault))
+  fs.writeFileSync(vault, 'fixture')
+  prev.codex = { has_access: true }
+  prev.resident_protection = { login_at: Date.now() }
+  prev.schedule_disabled_reason = 'manual'
+  const kept = recreateVmFiles(root, prev, { mode: 'keep' }).vm
+  assert.equal(kept.codex_backend, 'official_native')
+  assert.equal(kept.native_handoff_required, false)
+  assert.equal(kept.browser_environment.kernel, 'firefox')
+  assert.equal(kept.browser_environment.container_id, undefined)
+  assert.deepEqual(kept.machine, prev.machine)
+  assert.equal(fs.readFileSync(auth, 'utf8'), '{}')
+  assert.equal(fs.readFileSync(vault, 'utf8'), 'fixture')
+  assert.equal(kept.schedule_disabled_reason, 'manual')
+  assert.deepEqual(kept.resident_protection, prev.resident_protection)
+  assert.equal(ensureSlotComputer(root, kept).guest_machine_id, prev.fingerprint.guest_machine_id)
+  const fresh = recreateVmFiles(root, kept).vm
+  assert.equal(fresh.codex_backend, 'official_native')
+  assert.equal(fresh.browser_environment.image, prev.browser_environment.image)
+  assert.notEqual(ensureSlotComputer(root, fresh).guest_machine_id, prev.fingerprint.guest_machine_id)
+  assert.equal(fs.existsSync(auth), false)
+  assert.equal(fs.existsSync(vault), false)
+})
+
+test('keep rebuild never clears runtime files through a linked account home', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vmapi-linked-home-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(root, 'vms/other/run'), { recursive: true })
+  fs.symlinkSync('other', path.join(root, 'vms/vm-01'))
+  const vm = { id: 'vm-01', codex_backend: 'official_native' }
+  assert.throws(() => recreateVmFiles(root, vm, { mode: 'keep' }))
+  assert.ok(fs.existsSync(path.join(root, 'vms/other/run')))
+})
 
 test('recreated record keeps slot identity and drops credentials', () => {
   const prev = {

@@ -41,7 +41,6 @@ ensure_bin kin-worker
 ensure_bin kin-api-kernel
 ensure_bin kin-codex-kernel
 ensure_bin kin-oauth-auth
-ensure_bin kin-computer
 ensure_bin mihomo
 KERNEL="${KIN_KERNEL_BIN:-$ROOT/bin/kin-kernel}"
 if [ ! -x "$KERNEL" ]; then
