@@ -1,11 +1,18 @@
-<p align="center"><img src="web/public/favicon.svg" width="84" height="84" alt="Codex-VMapi"></p>
+<p align="center"><img src="web/public/images/favicon_256.png" width="96" height="96" alt="Codex-VMapi"></p>
 <h1 align="center">Codex-VMapi</h1>
 <p align="center"><strong>面向个人使用的 Codex 隔离网关与管理控制台</strong></p>
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v1.0.3-2563eb?style=flat-square&amp;labelColor=172b42" alt="v1.0.3"></a>
-  <a href="#项目特点"><img src="https://img.shields.io/badge/Docker-Isolated-2563eb?style=flat-square&amp;labelColor=172b42" alt="Docker 隔离"></a>
-  <a href="#项目特点"><img src="https://img.shields.io/badge/Streaming-SSE%20%2B%20WebSocket-2563eb?style=flat-square&amp;labelColor=172b42" alt="SSE + WebSocket"></a>
-  <a href="#在线更新"><img src="https://img.shields.io/badge/Updates-Online-2563eb?style=flat-square&amp;labelColor=172b42" alt="在线更新"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-v1.0.3-4F46E5?style=flat&amp;labelColor=172B42&amp;logo=github&amp;logoColor=white" alt="版本 v1.0.3"></a>
+  <a href="#快速启动"><img src="https://img.shields.io/badge/macOS-Lima-475569?style=flat&amp;labelColor=172B42&amp;logo=apple&amp;logoColor=white" alt="macOS · Lima"></a>
+  <a href="#快速启动"><img src="https://img.shields.io/badge/Windows%2011-WSL%202-0078D4?style=flat&amp;labelColor=172B42" alt="Windows 11 · WSL 2"></a>
+  <a href="#项目特点"><img src="https://img.shields.io/badge/Docker-Isolated-0369A1?style=flat&amp;labelColor=172B42&amp;logo=docker&amp;logoColor=38BDF8" alt="Docker 环境隔离"></a>
+  <a href="#在线更新"><img src="https://img.shields.io/badge/Updates-Online-047857?style=flat&amp;labelColor=172B42&amp;logo=git&amp;logoColor=6EE7B7" alt="在线更新"></a>
+</p>
+<p align="center">
+  <a href="#项目特点"><img src="https://img.shields.io/badge/Codex-CLI-0F766E?style=flat&amp;labelColor=172B42" alt="官方 Codex CLI"></a>
+  <a href="#项目特点"><img src="https://img.shields.io/badge/Browser-Chrome%20%2B%20Firefox-C2410C?style=flat&amp;labelColor=172B42&amp;logo=firefoxbrowser&amp;logoColor=FDBA74" alt="独立浏览器 Chrome 或 Firefox"></a>
+  <a href="#添加账号通行密钥"><img src="https://img.shields.io/badge/Passkey-KeePassXC-4D7C0F?style=flat&amp;labelColor=172B42&amp;logo=keepassxc&amp;logoColor=BEF264" alt="KeePassXC 通行密钥管理器"></a>
+  <a href="#项目特点"><img src="https://img.shields.io/badge/Stream-SSE%20%2B%20WebSocket-7C3AED?style=flat&amp;labelColor=172B42" alt="SSE 和 WebSocket 流式响应"></a>
 </p>
 <p align="center">
   <a href="#项目特点">项目特点</a> ·
