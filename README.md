@@ -6,7 +6,6 @@
   <a href="#源码导览"><img src="https://img.shields.io/badge/Language-JS%20%2B%20TS%20%2B%20Go-00599C?style=flat-square&amp;labelColor=555555&amp;logo=javascript&amp;logoColor=white" alt="Language: JS + TS + Go"></a>
   <a href="web/package.json"><img src="https://img.shields.io/badge/Framework-React%2019-38C753?style=flat-square&amp;labelColor=555555&amp;logo=react&amp;logoColor=61DAFB" alt="Framework: React 19"></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-1.0.6-F5A623?style=flat-square&amp;labelColor=555555" alt="Release: 1.0.6"></a>
-  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-FBBF24?style=flat-square&amp;labelColor=555555" alt="友情链接 · LINUX DO 社区"></a>
 </p>
 <p align="center">
   <a href="#项目特点">项目特点</a> ·
@@ -16,6 +15,7 @@
   <a href="#添加账号通行密钥">Passkey</a> ·
   <a href="#在线更新">在线更新</a>
 </p>
+
 
 ## 项目特点
 
@@ -115,6 +115,9 @@ Passkey 用于登录网站。上一步生成的 API Key 用于客户端调用网
 | 官方推理 | [客户端发行包校验](src/lib/transport/codex-native-release.mjs) · [启动官方客户端](src/lib/transport/codex-app-server-rpc.mjs) · [会话与工具调用](src/lib/transport/codex-app-server-host.mjs) |
 | Passkey 管理器 | [扩展与浏览器策略](scripts/host/standalone.py) · [KeePassXC 运行环境](deploy/standalone.Dockerfile) |
 | 网关与管理 | [HTTP 与 WebSocket 入口](src/server.mjs) · [控制台前端](web/src) · [在线更新](scripts/host/online-update.py) |
+
+
+感谢 [LINUX DO](https://linux.do) 社区提供开放、友善的技术交流平台
 
 ## 来源与许可
 
