@@ -6,6 +6,7 @@
   <a href="#源码导览"><img src="https://img.shields.io/badge/Language-JS%20%2B%20TS%20%2B%20Go-00599C?style=flat-square&amp;labelColor=555555&amp;logo=javascript&amp;logoColor=white" alt="Language: JS + TS + Go"></a>
   <a href="web/package.json"><img src="https://img.shields.io/badge/Framework-React%2019-38C753?style=flat-square&amp;labelColor=555555&amp;logo=react&amp;logoColor=61DAFB" alt="Framework: React 19"></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-1.0.6-F5A623?style=flat-square&amp;labelColor=555555" alt="Release: 1.0.6"></a>
+  <a href="https://linux.do/"><img src="https://img.shields.io/badge/Community-LINUX%20DO-FBBF24?style=flat-square&amp;labelColor=555555" alt="友情链接 · LINUX DO 社区"></a>
 </p>
 <p align="center">
   <a href="#项目特点">项目特点</a> ·
