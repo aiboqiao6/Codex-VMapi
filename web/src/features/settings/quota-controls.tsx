@@ -4,7 +4,6 @@ import type { Vm } from '@/types/panel-vm'
 import { CircleAlert, type LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { RATIO_STEPS, withCurrent } from '@/features/vm/scheduling-steps'
-import { recordOf } from './quota-values'
 import { ChipGroup, SliderSetting } from './scheduler-controls'
 
 function ratioOptions(current: number): [number, string][] {
@@ -99,12 +98,11 @@ export function QuotaSummary({
 }
 
 export function PlatformAccountList({
-  platform,
   items,
   loading,
   error,
 }: {
-  platform: 'claude' | 'openai'
+  platform: 'openai'
   items: Vm[]
   loading: boolean
   error: unknown
@@ -134,9 +132,7 @@ export function PlatformAccountList({
     <div className="space-y-2">
       {items.map((vm) => {
         const hasSource =
-          platform === 'claude'
-            ? Object.keys(recordOf(vm.quota_override)).length > 0
-            : vm.concurrency_override === true || vm.rpm_override === true || vm.max_sessions_override === true
+          vm.concurrency_override === true || vm.rpm_override === true || vm.max_sessions_override === true
         const status = vm.availability?.text || vm.status || '状态未知'
         return (
           <div key={vm.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2.5">

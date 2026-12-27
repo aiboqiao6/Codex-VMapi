@@ -13,14 +13,12 @@ import { maxRequestBytes, readRoutingConfigFile, streamIdleTimeoutMs } from '../
 import { US_TIMEZONES, validTimezone } from '../core/timezone.mjs'
 import { runtimeKind } from './runtime-kind.mjs'
 import { isCodexVm } from './vm-kind.mjs'
-import { buildWorkerTelemetry } from './worker-telemetry.mjs'
 import { kernelBinPath, writeKernelConfig } from '../transport/rust-kernel-supervisor.mjs'
 import { assertCliHopAllowed, resolveOfficialCcInference } from './slot-engine.mjs'
-import { ensureSlotClaudeOwnership, chownSlotRuntimeFile, replaceSlotOwnedFile } from '../oauth/oauth-credentials.mjs'
+import { chownSlotRuntimeFile, replaceSlotOwnedFile } from '../oauth/oauth-credentials.mjs'
 import { materializeWrapCli } from './wrap-cli-runtime.mjs'
 import { ensureGuestMachineIdFile } from '../identity/workstation-fingerprint.mjs'
 import { ensureSlotComputer, rememberComputer } from '../identity/slot-computer.mjs'
-import { coerceRfc4122Uuid } from '../identity/rfc4122-uuid.mjs'
 import { boundProxyUrl, ensureProxyEgress, isLocalEgressProxy, slotNetworkForVm } from './egress.mjs'
 import { socksProxyEndpoint } from './socks-address.mjs'
 import { assertProxyAllowed } from './proxy-policy.mjs'
@@ -33,16 +31,13 @@ import {
   buildDirForKernel,
     } from './os-catalog.mjs'
 import { slotMemory, slotDockerCpus } from './machine-spec.mjs'
-import { slotExecArgv } from './slot-exec.mjs'
 import { isDockerInspectNotFound } from './docker-container.mjs'
 import { usesOfficialNativeCodex } from '../transport/codex-native-mode.mjs'
-import { assertProxyEnvironment, proxyBindingHash } from '../browser/proxy-environment.mjs'
 import { writeCodexKernelConfig } from '../transport/codex-kernel-supervisor.mjs'
 import { startCodexAccountContainer, manageCodexAccountContainer } from './codex-account-container.mjs'
 import { readHostDeployment } from '../core/host-deployment.mjs'
 
 export const RUNTIME = 'docker'
-const WORKER_BIN = process.env.KIN_WORKER_BIN || '/opt/kin-gateway/bin/kin-worker'
 const GID = String(process.env.KIN_VM_GID || 987)
 const UID_BASE = Number(process.env.KIN_VM_UID_BASE || 10000)
 const NET = process.env.KIN_VM_NETWORK || 'bridge'
@@ -182,10 +177,10 @@ export function inspectContainer(name, opts) {
 export const CODEX_SLOT_ROLE = 'codex'
 
 /**
- * PID 1 of a docker slot. Claude slots run kin-kernel. A GPT slot's Codex
+ * PID 1 of a docker slot. A GPT slot's Codex
  * kernel runs on the host (codex-kernel-supervisor), so its container only
  * holds identity, network and the ops shell: running kin-kernel there boots a
- * Claude local_cli with no Claude credential, which times out and exits every
+ * an unsupported CLI without credentials, which times out and exits every
  * few minutes under `--restart unless-stopped`.
  */
 export function slotContainerCommand(vm, { wrapKernel = false } = {}) {
@@ -336,13 +331,6 @@ export function readWorkerEgressMode(projectRoot, vmId) {
 
 /** Worker still dials a different SOCKS5 than vm.json — hop would refresh through the old exit. */
 export function isSlotProxyDesynced(vm, projectRoot) {
-  if (vm?.claude_backend === 'original_cli') {
-    try {
-      assertProxyEnvironment(vm)
-      const config = JSON.parse(fs.readFileSync(path.join(projectRoot, 'vms', vm.id, 'run/browser-environment.json'), 'utf8'))
-      return config.environment?.binding_hash !== proxyBindingHash(vm.proxy)
-    } catch { return true }
-  }
   if (readWorkerEgressMode(projectRoot, vm?.id) === 'transparent') return false
   const want = proxyEndpointFromVm(vm)
   if (!want) return false
@@ -352,22 +340,6 @@ export function isSlotProxyDesynced(vm, projectRoot) {
   return want !== have
 }
 
-/** Write worker.json.telemetry from seed_policy. Does not bounce the process. */
-export function syncWorkerTelemetry(vm, projectRoot, routing = null) {
-  if (!vm?.id || !projectRoot) return { wrote: false }
-  const paths = workerPaths(projectRoot, vm.id)
-  if (!fs.existsSync(paths.config)) return { wrote: false }
-  let doc
-  try {
-    doc = JSON.parse(fs.readFileSync(paths.config, 'utf8'))
-  } catch {
-    return { wrote: false }
-  }
-  if (!doc || typeof doc !== 'object') return { wrote: false }
-  doc.telemetry = buildWorkerTelemetry(vm, projectRoot, routing)
-  replaceSlotOwnedFile(paths.config, JSON.stringify(doc, null, 2) + '\n', vm)
-  return { wrote: true, enabled: doc.telemetry.enabled === true }
-}
 
 /** Running container is still attached to a different kin-eg-* than vm.proxy.id. */
 export function slotContainerNetworkMismatch(existing, vm) {
@@ -394,8 +366,8 @@ export function slotWorkerNeedsRecreate(existing, vm, paths) {
  */
 export async function reloadSlotWorker(vm, projectRoot, { routing } = {}) {
   if (!vm?.id) return { ok: false, error: 'vm required' }
-  if (readHostDeployment(projectRoot) && !usesOfficialNativeCodex(vm) && vm?.claude_backend !== 'original_cli') return { ok: false, code: 'native_account_required' }
-  if (usesOfficialNativeCodex(vm) || vm?.claude_backend === 'original_cli') return startCodexAccountContainer(vm, projectRoot, { routing, writeConfig: writeCodexKernelConfig })
+  if (readHostDeployment(projectRoot) && !usesOfficialNativeCodex(vm)) return { ok: false, code: 'native_account_required' }
+  if (usesOfficialNativeCodex(vm)) return startCodexAccountContainer(vm, projectRoot, { routing, writeConfig: writeCodexKernelConfig })
   // Outside the cached-config fallback: invalid quotas must never reach restart.
   slotDockerCpus(vm)
   const paths = workerPaths(projectRoot, vm.id)
@@ -421,7 +393,6 @@ export async function reloadSlotWorker(vm, projectRoot, { routing } = {}) {
   const cmd = existing.running ? ['docker', 'restart', name] : ['docker', 'start', name]
   const r = sh(cmd, { timeout: 60_000 })
   if (!r.ok) return { ok: false, error: r.stderr || `${cmd.join(' ')} failed` }
-  startTelemetrySidecar(name, vm)
   runtimePatch(vm, inspectContainer(name), { ...workerRuntimeExtra(worker), memory: slotMemory(vm, routing), routing })
   return { ok: true, action: existing.running ? 'reloaded' : 'started', runtime: vm.runtime }
 }
@@ -437,24 +408,6 @@ export function slotKernelAlive(existing, paths, vm) {
   // No kernel in a GPT slot container: running is alive.
   if (isCodexVm(vm) && existing.role === CODEX_SLOT_ROLE) return true
   return fs.existsSync(paths.kernelSocket)
-}
-
-/** The telemetry sidecar is a docker exec child: every container (re)start loses it. */
-function startTelemetrySidecar(name, vm) {
-  if (!fs.existsSync(WORKER_BIN)) return
-  const target = { ...(vm || {}), runtime: { ...(vm?.runtime || {}), container: name, type: runtimeKind(vm) } }
-  if (!target.id && name) target.id = `vm-${String(name).replace(/^kin-/, '')}`
-  sh(
-    [
-      'docker',
-      ...slotExecArgv(target, ['/usr/local/bin/kin-worker', 'telemetry', '--config', '/run/kin/worker.json'], {
-        detach: true,
-      }),
-    ],
-    {
-      timeout: 8_000,
-    },
-  )
 }
 
 function readProjectRouting(projectRoot) {
@@ -495,7 +448,6 @@ export function writeWorkerFiles(vm, projectRoot, { transparent, routing } = {})
   const workerConfig = {
     vm_id: vm.id,
     socket_path: nodePaths ? `${nodePaths.run}/worker.sock` : '/run/kin/worker.sock',
-    credential_path: nodePaths ? `${nodePaths.claude}/credentials.json` : '/home/kincli/.claude/credentials.json',
     proxy_url: proxyUrl,
     proxy_required: onEgress || local ? false : vm.proxy_required !== false,
     internal_token: token,
@@ -509,13 +461,10 @@ export function writeWorkerFiles(vm, projectRoot, { transparent, routing } = {})
     max_event_bytes: 32 * 1024 * 1024,
     test_endpoints: testEndpoints,
     runtime_kind: runtimeKind(vm),
-    telemetry: buildWorkerTelemetry(vm, projectRoot),
   }
   if (onEgress || local) workerConfig.egress_mode = 'transparent'
   if (testEndpoints) {
-    const anthropicBaseUrl = String(process.env.KIN_ANTHROPIC_BASE_URL || '').trim()
     const oauthTokenUrl = String(process.env.KIN_OAUTH_TOKEN_URL || '').trim()
-    if (anthropicBaseUrl) workerConfig.anthropic_base_url = anthropicBaseUrl
     if (oauthTokenUrl) workerConfig.oauth_token_url = oauthTokenUrl
   }
   replaceSlotOwnedFile(paths.config, JSON.stringify(workerConfig, null, 2) + '\n', vm)
@@ -533,7 +482,6 @@ export function writeWorkerFiles(vm, projectRoot, { transparent, routing } = {})
   chownSlotRuntimeFile(paths.token, vm)
   chownSlotRuntimeFile(paths.config, vm)
   if (kernel?.configPath) chownSlotRuntimeFile(kernel.configPath, vm)
-  ensureSlotClaudeOwnership(path.join(projectRoot, 'vms', vm.id, 'cli-home'), uid, gid)
   return { ...paths, kernelSocket: kernel?.socketPath || paths.kernelSocket }
 }
 
@@ -564,7 +512,7 @@ export function shouldPublishComputer(existing) {
 
 
 /**
- * Host directory bind-mounted into slots: only kin-worker + kin-kernel, never the full deploy
+ * Host directory bind-mounted into slots: only kin-kernel, never the full deploy
  * bin/ (which also holds kin-egress, kin-api-kernel, etc.). It sits under data/: the control
  * container bind-mounts only bin/, data/, share/, vms/ and src/config, so a dir elsewhere would
  * exist only inside it and the host would mount an empty one into the slot. Entries are hard
@@ -578,7 +526,7 @@ export function slotGuestBinDir(projectRoot) {
   return path.join(projectRoot, 'data', 'run', 'slot-guest-bin')
 }
 
-export function ensureSlotGuestBinDir(projectRoot, { workerBin, kernelBin } = {}) {
+export function ensureSlotGuestBinDir(projectRoot, { kernelBin } = {}) {
   if (!projectRoot) throw new Error('projectRoot required')
   const dir = slotGuestBinDir(projectRoot)
   fs.mkdirSync(dir, { recursive: true, mode: 0o755 })
@@ -613,7 +561,6 @@ export function ensureSlotGuestBinDir(projectRoot, { workerBin, kernelBin } = {}
     // rename swaps the entry inside the mounted dir, so running slots see the new file.
     fs.renameSync(tmp, dest)
   }
-  link('kin-worker', workerBin)
   link('kin-kernel', kernelBin)
   return dir
 }
@@ -621,22 +568,21 @@ export function ensureSlotGuestBinDir(projectRoot, { workerBin, kernelBin } = {}
 /** Re-point an existing staging dir after host binaries were replaced (e.g. on control start). */
 export function refreshSlotGuestBinDir(projectRoot) {
   if (!projectRoot || !fs.existsSync(slotGuestBinDir(projectRoot))) return null
-  return ensureSlotGuestBinDir(projectRoot, { workerBin: WORKER_BIN, kernelBin: kernelBinPath() || null })
+  return ensureSlotGuestBinDir(projectRoot, { kernelBin: kernelBinPath() || null })
 }
 
 /**
  * Mount the slot guest bin staging dir so replacing files on the host is visible inside the
  * container without recreate (single-file bind mounts pin the old inode).
  */
-export function slotGuestBinMountArgs({ workerBin, kernelBin, guestBinDir, hostOf = (p) => p, projectRoot }) {
-  const bins = [workerBin, kernelBin].filter(Boolean)
+export function slotGuestBinMountArgs({ kernelBin, guestBinDir, hostOf = (p) => p, projectRoot }) {
+  const bins = [kernelBin].filter(Boolean)
   if (!bins.length) return []
   if (projectRoot) {
-    const stage = ensureSlotGuestBinDir(projectRoot, { workerBin, kernelBin })
+    const stage = ensureSlotGuestBinDir(projectRoot, { kernelBin })
     return ['-v', `${hostOf(stage)}:${guestBinDir}:ro`]
   }
   const args = []
-  if (workerBin) args.push('-v', `${hostOf(workerBin)}:${guestBinDir}/kin-worker:ro`)
   if (kernelBin) args.push('-v', `${hostOf(kernelBin)}:${guestBinDir}/kin-kernel:ro`)
   return args
 }
@@ -671,8 +617,8 @@ export function dockerSlotResourceArgs(vm, routing) {
 }
 
 export async function startVmRuntime(vm, projectRoot, { recreate = false, routing, accel: accelOpt } = {}) {
-  if (readHostDeployment(projectRoot) && !usesOfficialNativeCodex(vm) && vm?.claude_backend !== 'original_cli') return { ok: false, code: 'native_account_required' }
-  if (usesOfficialNativeCodex(vm) || vm?.claude_backend === 'original_cli') return startCodexAccountContainer(vm, projectRoot, { routing, writeConfig: writeCodexKernelConfig })
+  if (readHostDeployment(projectRoot) && !usesOfficialNativeCodex(vm)) return { ok: false, code: 'native_account_required' }
+  if (usesOfficialNativeCodex(vm)) return startCodexAccountContainer(vm, projectRoot, { routing, writeConfig: writeCodexKernelConfig })
   slotDockerCpus(vm) // reject corrupt persisted quotas before any lifecycle changes
   
     const name = containerName(vm.id)
@@ -688,11 +634,6 @@ export async function startVmRuntime(vm, projectRoot, { recreate = false, routin
   const image = imageForKernel(kernel)
   const home = path.join(projectRoot, 'vms', vm.id, 'cli-home')
   fs.mkdirSync(home, { recursive: true })
-  try {
-    ensureSlotClaudeOwnership(home, runtimeUidNum(vm), Number(GID))
-  } catch (error) {
-    throw error
-  }
 
   const proxy = ensureOuterSocks(vm)
   if (!proxy.ok) return proxy
@@ -762,7 +703,6 @@ export async function startVmRuntime(vm, projectRoot, { recreate = false, routin
     if (!r.ok) return { ok: false, error: r.stderr || 'docker start failed' }
     const chownErr = null
     if (chownErr) return chownErr
-    startTelemetrySidecar(name, vm)
     runtimePatch(vm, inspectContainer(name), { ...workerRuntimeExtra(worker), memory: mem, routing: resolvedRouting })
     return { ok: true, action: 'started', runtime: vm.runtime }
   }
@@ -847,7 +787,6 @@ export async function startVmRuntime(vm, projectRoot, { recreate = false, routin
       '-v',
       `${hostOf(worker.runDir)}:/run/kin`,
       ...slotGuestBinMountArgs({
-        workerBin: fs.existsSync(WORKER_BIN) ? WORKER_BIN : null,
         kernelBin: mountKernel ? kernelBin : null,
         guestBinDir: '/usr/local/bin',
         hostOf,
@@ -857,8 +796,6 @@ export async function startVmRuntime(vm, projectRoot, { recreate = false, routin
       ...computerDockerArgs({ dir: computer.dir, mac: computer.mac, hostOf }),
       '-e',
       'HOME=/home/kincli',
-      '-e',
-      'CLAUDE_CONFIG_DIR=/home/kincli/.claude',
       '-e',
       `TZ=${zone || 'UTC'}`,
       '-e',
@@ -892,13 +829,12 @@ export async function startVmRuntime(vm, projectRoot, { recreate = false, routin
     ...({}),
     ...workerRuntimeExtra(worker),
   })
-  startTelemetrySidecar(name, vm)
   return { ok: true, action: 'created', runtime: vm.runtime }
 }
 
 /** Explicit factory reset / delete only. Never call from Node deploy. */
 export function destroyVmRuntime(vm) {
-  if (usesOfficialNativeCodex(vm) || vm?.claude_backend === 'original_cli') return manageCodexAccountContainer('remove', vm)
+  if (usesOfficialNativeCodex(vm)) return manageCodexAccountContainer('remove', vm)
   if (!vm?.id) return { ok: false, error: 'vm required' }
   const name = containerName(vm.id)
   const info = inspectContainer(name)
@@ -915,7 +851,7 @@ export function destroyVmRuntime(vm) {
 }
 
 export function stopVmRuntime(vm) {
-  if (usesOfficialNativeCodex(vm) || vm?.claude_backend === 'original_cli') return manageCodexAccountContainer('stop', vm)
+  if (usesOfficialNativeCodex(vm)) return manageCodexAccountContainer('stop', vm)
   const name = containerName(vm.id)
   const info = inspectContainer(name)
   if (!info) {

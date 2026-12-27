@@ -2,10 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   extractOpenaiUsage,
-  openaiAnthropicUsageFromExtract,
+  disjointUsageFromExtract,
   openaiChatUsageFromExtract,
 } from '../../src/lib/protocol/openai-usage.mjs'
-import { normalizeUsage } from '../../src/lib/admin/pricing.mjs'
+import { normalizeUsage } from '../../src/lib/admin/usage-metrics.mjs'
 
 test('extractOpenaiUsage reads input_tokens_details like codex-proxy-rs', () => {
   const usage = extractOpenaiUsage({
@@ -64,8 +64,8 @@ test('Chat usage keeps prompt_tokens_details cache breakdown', () => {
   })
 })
 
-test('Anthropic map uses uncached input plus cache read/write', () => {
-  const mapped = openaiAnthropicUsageFromExtract(
+test('Disjoint usage includes uncached input plus cache read/write', () => {
+  const mapped = disjointUsageFromExtract(
     extractOpenaiUsage({
       input_tokens: 100,
       output_tokens: 7,

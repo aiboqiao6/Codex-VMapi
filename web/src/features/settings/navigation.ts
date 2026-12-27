@@ -5,6 +5,7 @@ import {
   Magnet,
   Network,
   ScrollText,
+  ShieldCheck,
   SlidersHorizontal,
   TextQuote,
   type LucideIcon,
@@ -12,6 +13,7 @@ import {
 
 export const SETTINGS_TABS = [
   ['accounts', '账号与测试'],
+  ['quota-protection', '额度保护'],
   ['sticky', '会话绑定'],
   ['openai', 'OAuth 准入与配额'],
   ['requests', '请求与报错'],
@@ -36,6 +38,7 @@ export const SETTINGS_NAV_GROUPS: {
     label: '调度',
     items: [
       { id: 'accounts', icon: Bot },
+      { id: 'quota-protection', icon: ShieldCheck },
       { id: 'sticky', icon: Magnet },
       { id: 'openai', icon: Bot },
       { id: 'requests', icon: SlidersHorizontal },

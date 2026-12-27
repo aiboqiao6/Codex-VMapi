@@ -8,9 +8,7 @@ import { runtimeKind } from './runtime-kind.mjs'
 import { reloadSlotReady, slotExec } from './slot-runtime.mjs'
 import { collectSlotIdentity } from './guest-identity.mjs'
 import { rustKernelHealth } from '../transport/rust-kernel-client.mjs'
-import { restartTelemetrySidecar } from './slot-process-status.mjs'
 import { isNativeNodeVm, vmNodeId } from '../cluster/placement.mjs'
-import { slotHost } from './slot-host.mjs'
 import { restartRemoteServices } from '../cluster/remote-slot.mjs'
 import { isMissingContainerMessage, logTelemetryContainerSkip, telemetryContainerSkip } from './docker-container.mjs'
 import {
@@ -59,11 +57,7 @@ export async function restartLocalEgress(projectRoot, vm, opts = {}) {
 }
 
 async function restartLocalServices({ projectRoot, vm, enabled, egressOpts = {} }) {
-  const telemetry = await restartTelemetrySidecar({ projectRoot, vm, enabled })
-  if (!telemetry.ok) return telemetry
-  const egress = await restartLocalEgress(projectRoot, vm, egressOpts)
-  if (!egress.ok) return egress
-  return { ...telemetry, egress: egress.egress ?? (telemetry.skipped ? 'unchanged' : undefined) }
+  return restartLocalEgress(projectRoot, vm, egressOpts)
 }
 
 function normalizeTelemetryRefresh(changed, vm) {
@@ -164,7 +158,7 @@ export async function updateOneSlot(
         telemetryFn
           ? await telemetryFn({ projectRoot, vm: vmRef, telemetryEnabled: enabled, enabled })
           : isNativeNodeVm(vmRef)
-            ? await slotHost(vmRef).restartTelemetry(vmRef, { enabled })
+            ? {ok: true, skipped: true, reason: 'unsupported'}
             : vmNodeId(vm)
               ? await restartRemoteServices(vmRef, projectRoot, { telemetryEnabled: enabled })
               : await restartLocalServices({ projectRoot, vm: vmRef, enabled }),

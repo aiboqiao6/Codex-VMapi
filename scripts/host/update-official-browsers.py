@@ -42,8 +42,7 @@ def validate_record(record: dict) -> dict:
     if (not isinstance(record, dict) or record.get('schema') != 1 or
             not isinstance(record.get('image'), str) or not IMAGE_ID.fullmatch(record['image']) or
             record.get('arch') not in ['arm64', 'amd64'] or
-            not isinstance(record.get('sha256'), str) or not HASH.fullmatch(record['sha256']) or
-            record.get('claude_runtime', '') not in ['', 'original-cli-v1']):
+            not isinstance(record.get('sha256'), str) or not HASH.fullmatch(record['sha256'])):
         raise ValueError('Invalid official browser release metadata')
     versions, arches = record.get('versions'), record.get('browser_arches')
     if (not isinstance(versions, dict) or set(versions) != set(BINARIES) or
@@ -69,7 +68,6 @@ def verify_image(output: str, record: dict) -> None:
                  labels.get('vm2api.browser.original') == 'vendor-deb' and
                  labels.get('vm2api.passkeys') == 'keepassxc' and
                  labels.get('vm2api.adblock') == 'ublock-origin-lite' and
-                 labels.get('vm2api.claude.runtime', '') == record.get('claude_runtime', '') and
                  all(labels.get('vm2api.' + family + '.version') == record['versions'][family] and
                      labels.get('vm2api.' + family + '.arch') == record['browser_arches'][family]
                      for family in BINARIES))
@@ -87,8 +85,6 @@ def entries(record: dict, chrome_only: bool = False) -> list:
         entry = {'id': 'official-' + family + '-' + record['image'][7:23], 'name': NAMES[family],
                  'version': record['versions'][family], 'image': record['image'], 'binary': binary,
                  'arch': 'x64' if record['arch'] == 'amd64' else 'arm64', 'network_policy': 2}
-        if record.get('claude_runtime'):
-            entry['claude_runtime'] = record['claude_runtime']
         result.append(entry)
     return result
 
@@ -230,12 +226,9 @@ def build(context: Path, bundle: Path, docker_context: str) -> dict:
     info = json.loads(run([*docker, 'image', 'inspect', base]))[0]
     if info.get('Id') != base or info.get('Architecture') != packages['chrome']['arch']:
         raise ValueError('Base image architecture mismatch')
-    claude = (info.get('Config', {}).get('Labels') or {}).get('vm2api.claude.runtime', '')
-    if claude not in ['', 'original-cli-v1']:
-        raise ValueError('Unsupported base Claude runtime')
     bundle.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='.official-browsers-staging-', dir=bundle.parent))
-    arguments = ['--build-arg', 'BASE_IMAGE=' + base, '--build-arg', 'CLAUDE_RUNTIME=' + claude]
+    arguments = ['--build-arg', 'BASE_IMAGE=' + base]
     for family in BINARIES:
         for field in ['sha256', 'version', 'arch']:
             arguments += ['--build-arg', family.upper() + '_' + field.upper() + '=' + packages[family][field]]
@@ -244,7 +237,7 @@ def build(context: Path, bundle: Path, docker_context: str) -> dict:
     if not IMAGE_ID.fullmatch(image):
         raise ValueError('Builder returned invalid image ID')
     run([*docker, 'image', 'save', '--output', str(stage / 'image.tar'), image], timeout=1200)
-    record = {'schema': 1, 'image': image, 'arch': info['Architecture'], 'claude_runtime': claude,
+    record = {'schema': 1, 'image': image, 'arch': info['Architecture'],
               'versions': {family: p['version'] for family, p in packages.items()},
               'browser_arches': {family: p['arch'] for family, p in packages.items()},
               'packages': packages, 'sha256': checksum(stage / 'image.tar')}

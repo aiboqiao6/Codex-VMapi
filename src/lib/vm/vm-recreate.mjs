@@ -8,13 +8,10 @@ import { validTimezone } from '../core/timezone.mjs'
 import { hasBoundExit } from './egress.mjs'
 import { atomicWriteJson, invalidateVmSlotReadCache, isValidVmId } from './vm-file.mjs'
 import { defaultSeedPolicy } from '../protocol/seed-policy.mjs'
-import { writeSlotSeedFiles } from './slot-seed.mjs'
 import { manualScheduleLevelOf } from '../pool/credential-weight.mjs'
 import { activeHoursOf } from '../pool/active-hours.mjs'
 import { stampVmKind } from './vm-kind.mjs'
-import { materializeWrapCli } from './wrap-cli-runtime.mjs'
 import { listVms } from './vm-registry.mjs'
-import { slotHost } from './slot-host.mjs'
 import {
   applyGeneratedFingerprint,
   generateWorkstationFingerprint,
@@ -26,9 +23,6 @@ import { usesOfficialNativeCodex } from '../transport/codex-native-mode.mjs'
 import { installNativeAccountRelease } from '../transport/codex-native-release.mjs'
 
 const KEEP_HOME = [
-  'cli-home/.claude/credentials.json',
-  'cli-home/.claude/credentials.json.lock',
-  'cli-home/.claude/.credentials.json',
   'cli-home/.codex/auth.json',
   'codex-credentials.json',
   'machine-id',
@@ -81,24 +75,17 @@ export function wipeSlotHome(projectRoot, id, { keepData = false } = {}) {
 }
 
 export function seedFreshCliHome(projectRoot, vm) {
-  const written = writeSlotSeedFiles(projectRoot, vm)
-  // A baked slot image carries its binaries; no .kin copy in the home.
-  if (!usesOfficialNativeCodex(vm) && !slotHost(vm).bakedKernel) {
-    try {
-      materializeWrapCli(projectRoot, vm)
-    } catch {}
-  }
-  return { homeDir: written.homeDir, seed_policy: written.seed_policy || defaultSeedPolicy(vm.seed_policy || {}) }
+  const homeDir = path.join(projectRoot, 'vms', vm.id, 'cli-home')
+  fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 })
+  return { homeDir, seed_policy: defaultSeedPolicy(vm.seed_policy || {}) }
 }
 
 function keptAccount(prev) {
-  const claude = prev?.claude && typeof prev.claude === 'object' ? { ...prev.claude } : {}
-  for (const key of ['access_token', 'refresh_token', 'accessToken', 'refreshToken', 'api_key']) delete claude[key]
   const codex = prev?.codex && typeof prev.codex === 'object' ? { ...prev.codex } : null
   if (codex) {
     for (const key of ['access_token', 'refresh_token', 'id_token']) delete codex[key]
   }
-  return { claude, codex }
+  return { codex }
 }
 
 export function buildRecreatedVmRecord(prev, generated, { mode = 'traits' } = {}) {
@@ -140,7 +127,7 @@ export function buildRecreatedVmRecord(prev, generated, { mode = 'traits' } = {}
     : []
   const timezone = validTimezone(prev.timezone) || validTimezone(pack.timezone) || null
   const locale = prev.locale || pack.locale
-  const account = keep ? keptAccount(prev) : { claude: {}, codex: null }
+  const account = keep ? keptAccount(prev) : { codex: null }
   const next = {
     id: prev.id,
     name: prev.name,
@@ -163,7 +150,6 @@ export function buildRecreatedVmRecord(prev, generated, { mode = 'traits' } = {}
       ...(policy.quota && typeof policy.quota === 'object' ? { quota: policy.quota } : {}),
       ...(activeHours ? { active_hours: activeHours } : {}),
     },
-    claude: account.claude,
     fingerprint: keep
       ? { ...pack, timezone, locale }
       : applyGeneratedFingerprint({}, { ...pack, timezone, locale, reset_at: now }),
@@ -171,13 +157,12 @@ export function buildRecreatedVmRecord(prev, generated, { mode = 'traits' } = {}
     created_at: prev.created_at || now,
     updated_at: now,
     schedulable: false,
-    schedule_disabled_reason: keep && prev?.claude?.has_access ? null : 'no_credential',
+    schedule_disabled_reason: keep && (prev?.codex?.has_access || prev?.codex?.has_token || prev?.codex?.has_refresh) ? null : 'no_credential',
     proxy_cli_enabled: hasBoundExit(prev.proxy),
     seed_policy: defaultSeedPolicy(prev.seed_policy || {}),
     runtime: { type: 'docker' },
     proxy_required: prev.proxy_required,
     ...(prev.inference_engine ? { inference_engine: prev.inference_engine } : {}),
-    ...(prev.persona_preset ? { persona_preset: prev.persona_preset } : {}),
     ...(prev.node_id ? { node_id: prev.node_id } : {}),
     ...(prev.owner_user_id ? { owner_user_id: prev.owner_user_id } : {}),
     ...(prev.origin ? { origin: prev.origin } : {}),
@@ -192,7 +177,6 @@ export function buildRecreatedVmRecord(prev, generated, { mode = 'traits' } = {}
     if (prev.browser_environment?.schema === 1) next.browser_environment = pendingBrowser(prev.browser_environment)
   }
   if (keep && account.codex) next.codex = account.codex
-  else if (keep) next.claude = account.claude
   return next
 }
 

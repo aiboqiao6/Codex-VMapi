@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { Vm } from '@/types/panel-vm'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import { expiresAtToMs } from '@/lib/fable-status'
+import { expiresAtToMs } from '@/lib/quota-status'
 import { isRestrictedSchedule, restrictionUntilOf } from '@/lib/vm-status'
 import { Switch } from '@/components/ui/switch'
 import {

@@ -1,9 +1,9 @@
 /** Removed application features, including legacy aliases; checked before any route side effects. */
 export function removedFeaturePath(pathname) {
-  if (/^\/(?:v1\/)?messages(?:\/count_tokens)?$/.test(pathname) || /^\/api\/panel\/vms\/[^/]+\/oauth\/credential$/.test(pathname)) return false
+  if (/^\/api\/panel\/vms\/[^/]+\/oauth\/credential$/.test(pathname)) return false
   return (
     /^\/(?:v1\/)?messages(?:\/|$)/.test(pathname) ||
-    /\/(?:anthropic|claude-reset|pricing|billing|redeem-codes|redeem|balance|official-cc-bootstrap|wrap-cli)(?:\/|$)/.test(
+    /\/(?:anthropic|claude-code|health-probe|claude-reset|pricing|billing|redeem-codes|redeem|balance|official-cc-bootstrap|wrap-cli)(?:\/|$)/.test(
       pathname,
     ) ||
     /\/(?:seed-settings|seed-upload-log|update-claude-code|reconcile-fingerprint|reset-fingerprint)(?:\/|$)/.test(

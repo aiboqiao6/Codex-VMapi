@@ -1,7 +1,7 @@
 import type { Vm } from '@/types/panel-vm'
 import { tierVisual } from '@/lib/tier-visual'
 import { cn } from '@/lib/utils'
-import { claudeTier } from '@/lib/vm-status'
+import { accountPlan } from '@/lib/vm-status'
 
 export function OpenaiPlanBadge({
   vm,
@@ -10,7 +10,7 @@ export function OpenaiPlanBadge({
   vm: Vm
   size?: 'sm' | 'md'
 }) {
-  const tone = claudeTier(vm)
+  const tone = accountPlan(vm)
   const skin = tierVisual(vm)
   return (
     <span

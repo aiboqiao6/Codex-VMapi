@@ -7,7 +7,6 @@ import { openDatabase, closeDatabase } from '../../src/lib/db/database.mjs'
 import { socksProxyUrl } from '../../src/lib/vm/socks-address.mjs'
 import { boundProxyUrl } from '../../src/lib/vm/egress.mjs'
 import { resolveImportProxy } from '../../src/lib/vm/proxy-resolve.mjs'
-import { evaluateSlotGate } from '../../src/lib/pool/schedule-eligibility.mjs'
 import { isCodexSlotReady, pickCodexSlots } from '../../src/lib/pool/codex-slot-pool.mjs'
 
 function makePool(t) {
@@ -123,7 +122,6 @@ test('IPv6 policy survives reload and preserves binding and health instead of re
     resolveImportProxy({ vm, proxyPool: pool, overrideUrl: 'socks5h://127.0.0.1:1080' }).reason,
     'ipv6_disabled',
   )
-  assert.equal(evaluateSlotGate(vm).reason, 'ipv6_disabled')
   const codex = { ...vm, platform: 'openai', has_token: true, status: 'running' }
   assert.equal(isCodexSlotReady(codex), false)
   assert.equal(pickCodexSlots([codex], { pin: codex.id }).error, 'ipv6_disabled')

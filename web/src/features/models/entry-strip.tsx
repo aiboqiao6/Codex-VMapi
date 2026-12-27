@@ -25,7 +25,7 @@ export function EntryStrip() {
         <span className='text-sm font-medium'>接入</span>
         <div className='flex min-w-0 flex-1 flex-wrap items-center gap-1.5'>
           <CopyChip text={`${base}/v1`} />
-          <CopyChip text={`${base}/v1/messages`} />
+          <CopyChip text={`${base}/v1/responses`} />
         </div>
         <CollapsibleTrigger
           disabled={!ids.length}

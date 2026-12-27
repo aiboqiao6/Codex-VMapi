@@ -77,7 +77,7 @@ function endpointAuthScheme(ep = {}, fallbackProtocol = '') {
   return (
     resolveAuthScheme({
       mode: 'apikey',
-      auth_scheme: ep.auth_scheme || ep.headers?.auth_scheme || ep.headers?.anthropic_apikey_auth_scheme,
+      auth_scheme: ep.auth_scheme || ep.headers?.auth_scheme,
     }) || AUTH_SCHEME_X_API_KEY
   )
 }
@@ -318,7 +318,7 @@ export async function fetchUpstreamModels({
         accept: 'application/json',
         ...upstreamAuthHeaders(preset.protocol, key, {
           ...headers,
-          auth_scheme: auth_scheme || headers.auth_scheme || headers.anthropic_apikey_auth_scheme,
+          auth_scheme: auth_scheme || headers.auth_scheme,
         }),
       },
       body: '',

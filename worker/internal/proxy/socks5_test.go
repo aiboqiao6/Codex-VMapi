@@ -63,14 +63,14 @@ func TestDialerUsesRemoteHostnameAndAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := dialer.DialContext(context.Background(), "tcp", "api.anthropic.com:443")
+	conn, err := dialer.DialContext(context.Background(), "tcp", "api.example.com:443")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = conn.Close()
 	select {
 	case target := <-targets:
-		if target != "api.anthropic.com:443" {
+		if target != "api.example.com:443" {
 			t.Fatalf("SOCKS target = %q", target)
 		}
 	case <-time.After(time.Second):

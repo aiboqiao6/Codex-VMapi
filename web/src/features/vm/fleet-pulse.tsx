@@ -139,7 +139,7 @@ export function FleetPulse({
   onFilter,
   className,
 }: {
-  /** 已按凭证面（Claude / GPT）筛过、但未经搜索与分组筛选的全集。 */
+  /** 已按凭证面（GPT）筛过、但未经搜索与分组筛选的全集。 */
   vms: Vm[]
   accounts?: UsageAccountRow[]
   now?: number

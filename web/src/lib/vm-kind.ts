@@ -1,6 +1,6 @@
 import type { Vm } from '@/types/panel-vm'
 
-export type VmKind = 'claude' | 'codex'
+export type VmKind = 'unknown' | 'codex'
 
 function labelOf(vm: Vm | undefined, key: 'platform' | 'family' | 'kind') {
   return String(vm?.[key] || '')
@@ -9,7 +9,7 @@ function labelOf(vm: Vm | undefined, key: 'platform' | 'family' | 'kind') {
 }
 
 export function vmKindOf(vm: Vm | undefined): VmKind {
-  if (!vm) return 'claude'
+  if (!vm) return 'unknown'
   const platform = labelOf(vm, 'platform')
   const family = labelOf(vm, 'family')
   const kind = labelOf(vm, 'kind')
@@ -21,25 +21,22 @@ export function vmKindOf(vm: Vm | undefined): VmKind {
   ) {
     return 'codex'
   }
-  if (platform === 'anthropic' || family === 'claude' || kind === 'claude') {
-    return 'claude'
-  }
   if (vm.codex_kernel === true) return 'codex'
   if (String(vm.inference_engine || '').trim() === 'codex') return 'codex'
   if (String(vm.runtime?.codex_kernel || '').trim() === '1') return 'codex'
-  return 'claude'
+  return 'unknown'
 }
 
 export function isCodexVm(vm: Vm | undefined): boolean {
   return vmKindOf(vm) === 'codex'
 }
 
-export function platformLabel(vm: Vm | undefined): 'Claude' | 'GPT' {
-  return isCodexVm(vm) ? 'GPT' : 'Claude'
+export function platformLabel(vm: Vm | undefined): '未知' | 'GPT' {
+  return isCodexVm(vm) ? 'GPT' : '未知'
 }
 
-export function platformLabelOf(kind: VmKind): 'Claude' | 'GPT' {
-  return kind === 'codex' ? 'GPT' : 'Claude'
+export function platformLabelOf(kind: VmKind): '未知' | 'GPT' {
+  return kind === 'codex' ? 'GPT' : '未知'
 }
 
 export function indexVms(vms: Vm[] | undefined | null): Map<string, Vm> {
@@ -67,7 +64,7 @@ export function kindFromModel(
     return 'codex'
   }
   if (isGptCatalogId(String(model || ''), proto)) return 'codex'
-  return 'claude'
+  return 'unknown'
 }
 
 /** Account line on rack cards: credential presence is independent of the email. */
@@ -147,6 +144,6 @@ export function catalogForVm<T extends { id: string; family?: string }>(
 ): T[] {
   const gpt = isCodexVm(vm)
   return items.filter((item) =>
-    isGptCatalogId(item.id, item.family) ? gpt : !gpt
+    gpt && isGptCatalogId(item.id, item.family)
   )
 }

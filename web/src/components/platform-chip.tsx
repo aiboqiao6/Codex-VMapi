@@ -23,7 +23,7 @@ export function PlatformChip({
   kind?: VmKind
   className?: string
 }) {
-  const resolved = kind ?? (vm ? vmKindOf(vm) : 'claude')
+  const resolved = kind ?? (vm ? vmKindOf(vm) : 'unknown')
   const gpt = resolved === 'codex'
   return (
     <span
@@ -40,7 +40,7 @@ export function PlatformChip({
   )
 }
 
-/** `[Claude|GPT] 邮箱`。`compact` 给卡片 / 表格：字号下调并缩短本地段。 */
+/** `GPT 邮箱`。`compact` 给卡片 / 表格：字号下调并缩短本地段。 */
 export function SlotIdentity({
   vm,
   vmId,
@@ -78,13 +78,9 @@ export function SlotIdentity({
   )
 }
 
-/** Console = Anthropic 陶土橙实心；OAuth = 蓝；API = 白。色值见 theme.css 的 --lane-*。 */
 const LANE_CLASS: Record<CredEndpoint, string> = {
-  console:
-    'border-[color:var(--lane-console-bg)] bg-[color:var(--lane-console-bg)] text-[color:var(--lane-console-fg)]',
   oauth:
     'border-[color:var(--tier-pro-border)] bg-[color:var(--tier-pro-badge-bg)] text-[color:var(--tier-pro-fg)]',
-  api: 'border-[color:var(--lane-api-border)] bg-[color:var(--lane-api-bg)] text-[color:var(--lane-api-fg)]',
   none: 'border-border/70 text-muted-foreground',
 }
 

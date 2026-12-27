@@ -23,21 +23,8 @@ function windowWarn(status: unknown, utilPct: number): boolean {
   return s === 'allowed_warning' || s === 'warning' || utilPct >= 85
 }
 
-export function fablePlanDenied(
-  fb: Record<string, unknown> | undefined
-): boolean {
-  if (!fb) return false
-  if (fb.plan_denied) return true
-  const st = Number(fb.status || 0)
-  const err = String(fb.error || fb.type || '')
-  if (st === 401 || /oauth|authentication/i.test(err)) return false
-  return st === 403 || /permission/i.test(err)
-}
-
 function probeOlderThanRefresh(vm: Vm): boolean {
-  const probeAt = Date.parse(
-    String(vm.last_probe?.at || vm.fable?.probed_at || '')
-  )
+  const probeAt = Date.parse(String(vm.last_probe?.at || ''))
   const refreshedAt = Date.parse(String(vm.refreshed_at || ''))
   return (
     Number.isFinite(probeAt) &&
@@ -114,7 +101,6 @@ function grantRevoked(vm: Vm): boolean {
   const skipProbe = probeOverridesGrant(vm)
   const bits = [
     skipProbe ? null : vm.last_probe?.error,
-    skipProbe ? null : vm.fable?.error,
     vm.schedule_disabled_reason,
     skipProbe ? null : vm.worker_credential?.last_error,
     vm.cooldown_reason,
@@ -199,7 +185,7 @@ export function credExpiry(vm: Vm): StatusTone & { ms: number | null } {
 }
 
 /**
- * Claude 单元熔断的展示态。closed 返回 null。
+ * 账号熔断的展示态。closed 返回 null。
  * open 到期但还没人来探测时，后端 view 已折算成 half_open。
  */
 export function vmCircuit(
@@ -262,7 +248,7 @@ export function vmCooldown(
   }
 }
 
-/** Claude 席位悬浮说明：宽限与等并发都是 `seats_used` / `queue_depth` 的子集。 */
+/** 账号席位悬浮说明：宽限与等并发都是 `seats_used` / `queue_depth` 的子集。 */
 export function seatTitle(vm: Vm): string {
   const used = Number(vm.seats_used) || 0
   const grace = Number(vm.seats_grace) || 0
@@ -328,16 +314,6 @@ export function accountStatus(vm: Vm | undefined): StatusTone {
   }
   if (!vm?.has_token) return { cls: 'none', key: 'none', text: '无凭证' }
   if (vmCooldown(vm)) return { cls: 'caution', key: 'caution', text: '冷却中' }
-  const fb = vm.fable || {}
-  const exp = credExpiry(vm)
-  if (
-    fb.banned &&
-    !fablePlanDenied(fb) &&
-    exp.cls !== 'ok' &&
-    exp.cls !== 'caution'
-  ) {
-    return { cls: 'bad', key: 'bad', text: '被吊销' }
-  }
   if (ticketExpiredDead(vm)) return { cls: 'bad', key: 'bad', text: '已过期' }
   const u5 = pct(vm.utilization_5h)
   const u7 = pct(vm.utilization_7d)
@@ -345,15 +321,10 @@ export function accountStatus(vm: Vm | undefined): StatusTone {
     return { cls: 'warn', key: 'warn', text: '5h 限制' }
   if (windowLimited(vm.status_7d, u7))
     return { cls: 'warn', key: 'warn', text: '7d 限制' }
-  const split = vm.weekly_split
-  if (split?.enabled && split.mode === 'fable_only') {
-    return { cls: 'warn', key: 'warn', text: '普通限制' }
-  }
   const cred = credTextOf(vm)
   const staleRevoke = probeOlderThanRefresh(vm)
-  const fableOnly = /Fable/.test(cred.text)
   // leftover 无效凭证 / 探测失败 不能盖掉活票或传输层失败。
-  if (!fableOnly && !staleRevoke && !probeOverridesGrant(vm)) {
+  if (!staleRevoke && !probeOverridesGrant(vm)) {
     if (cred.key === 'bad' || cred.tone === 'bad') {
       return { cls: 'bad', key: 'bad', text: cred.text || '无效凭证' }
     }
@@ -372,34 +343,32 @@ export function accountStatus(vm: Vm | undefined): StatusTone {
   }
   if (windowWarn(vm.status_7d, u7))
     return { cls: 'caution', key: 'caution', text: '7d 警告' }
-  if (!fableOnly) {
-    if (
-      /警告|探测失败/.test(cred.text) ||
-      (cred.key === 'warn' && !/限制|冷却/.test(cred.text))
-    ) {
-      return { cls: 'caution', key: 'caution', text: cred.text || '警告' }
-    }
-    if (/限制|冷却/.test(cred.text) || cred.key === 'warn') {
-      const soft =
-        u5 < 100 &&
-        !windowLimited(vm.status_5h, u5) &&
-        u7 < 100 &&
-        !windowLimited(vm.status_7d, u7)
-      if (soft && /5h|7d/.test(cred.text)) {
-        return {
-          cls: 'caution',
-          key: 'caution',
-          text: cred.text.replace('限制', '警告'),
-        }
+  if (
+    /警告|探测失败/.test(cred.text) ||
+    (cred.key === 'warn' && !/限制|冷却/.test(cred.text))
+  ) {
+    return { cls: 'caution', key: 'caution', text: cred.text || '警告' }
+  }
+  if (/限制|冷却/.test(cred.text) || cred.key === 'warn') {
+    const soft =
+      u5 < 100 &&
+      !windowLimited(vm.status_5h, u5) &&
+      u7 < 100 &&
+      !windowLimited(vm.status_7d, u7)
+    if (soft && /5h|7d/.test(cred.text)) {
+      return {
+        cls: 'caution',
+        key: 'caution',
+        text: cred.text.replace('限制', '警告'),
       }
-      return { cls: 'warn', key: 'warn', text: cred.text }
     }
+    return { cls: 'warn', key: 'warn', text: cred.text }
   }
   return { cls: 'ok', key: 'ok', text: '可用' }
 }
 
 /**
- * 凭证有效性：**只**回答「这张票还能不能打通 Anthropic」，不掺调度意图。
+ * 凭证有效性：**只**回答「这张票还能不能正常登录」，不掺调度意图。
  *
  * 与 `accountStatus` 的区别只在 `off` 一档。后端把「运维手动关调度」也编进
  * `availability.key='off'`，于是卡片上一个被主动关掉的健康号会显示成「调度关」
@@ -413,7 +382,11 @@ export function accountStatus(vm: Vm | undefined): StatusTone {
 export function credentialStatus(vm: Vm | undefined): StatusTone {
   const base = accountStatus(vm)
   // 休息时段同理是调度意图（排班），不是凭证状态。
-  if ((base.key !== 'off' && base.key !== 'rest') || (base.key === 'off' && vm && isCodexVm(vm))) return base
+  if (
+    (base.key !== 'off' && base.key !== 'rest') ||
+    (base.key === 'off' && vm && isCodexVm(vm))
+  )
+    return base
   if (!vm?.has_token) return { cls: 'none', key: 'none', text: '无凭证' }
   const exp = credExpiry(vm)
   if (exp.cls === 'bad') return { cls: 'bad', key: 'bad', text: '已过期' }
@@ -425,7 +398,9 @@ export function credentialStatus(vm: Vm | undefined): StatusTone {
 function leftoverQuotaOff(vm: Vm | undefined): boolean {
   if (!vm || vm.schedulable !== false || vm.schedule_manual === true)
     return false
-  return /^quota_(5h|7d|unknown)/.test(String(vm.schedule_disabled_reason || ''))
+  return /^quota_(5h|7d|unknown)/.test(
+    String(vm.schedule_disabled_reason || '')
+  )
 }
 
 /** 额度 / 429 / 冷却写成受限，不是操作员关。含未迁完的 leftover quota-off。 */
@@ -509,17 +484,33 @@ function restrictionTone(vm: Vm | undefined): StatusTone | null {
 
 function disabledTone(vm: Vm | undefined): StatusTone | null {
   if (!vm?.has_token || !isCodexVm(vm) || ticketExpiredDead(vm)) return null
-  if (leftoverQuotaOff(vm) || (vm.schedule_state !== 'off' && vm.schedulable !== false)) return null
+  if (
+    leftoverQuotaOff(vm) ||
+    (vm.schedule_state !== 'off' && vm.schedulable !== false)
+  )
+    return null
   return { key: 'off', text: '停用', cls: 'off' }
 }
 
 function codexQuotaTone(vm: Vm | undefined): StatusTone | null {
   if (!vm || !isCodexVm(vm)) return null
-  const reason = vm.openai_quota_policy?.reason || vm.availability?.reason || vm.restriction_reason || ''
-  if (!/^quota_(5h|7d|unknown)/.test(reason) && vm.availability?.key !== 'quota') return null
+  const reason =
+    vm.openai_quota_policy?.reason ||
+    vm.availability?.reason ||
+    vm.restriction_reason ||
+    ''
+  if (
+    !/^quota_(5h|7d|unknown)/.test(reason) &&
+    vm.availability?.key !== 'quota'
+  )
+    return null
   const window = /^quota_(5h|7d)_/.exec(reason)?.[1] || vm.availability?.window
   if (window === '5h' && vm.client_account?.has_5h_limit === false) return null
-  return { key: 'quota', text: window ? `${window} 耗尽` : '额度耗尽', cls: 'quota' }
+  return {
+    key: 'quota',
+    text: window ? `${window} 耗尽` : '额度耗尽',
+    cls: 'quota',
+  }
 }
 
 /** 席位全占：新设备会排队，但这台 VM 照常在调度，不是受限。 */
@@ -538,10 +529,14 @@ function seatsFullTone(vm: Vm | undefined): StatusTone | null {
 export function residentProtectionUntil(vm: Vm | undefined, now = Date.now()) {
   const health = vm?.account_health
   if (vm?.codex_dispatch?.rush) return 0
+  const policy = vm?.openai_quota_policy
   const protection = vm?.resident_protection
   const hour = 3_600_000
-  const login = protection?.login_at ||
-    (protection?.reason === 'new_login' && protection.until != null ? protection.until - hour : 0)
+  const login =
+    protection?.login_at ||
+    (protection?.reason === 'new_login' && protection.until != null
+      ? protection.until - hour
+      : 0)
   const clearedAt = protection?.cleared_at || 0
   const recoveryUntil =
     health?.trigger === 'reauthorization' && health.status === 'testing'
@@ -549,17 +544,40 @@ export function residentProtectionUntil(vm: Vm | undefined, now = Date.now()) {
       : 0
   const loginEnd = Math.max(
     recoveryUntil,
-    login > 0 && login <= now && (protection?.login_cleared_at || 0) < login ? login + 3 * hour : 0
+    policy?.login_protection_enabled !== false &&
+      login > 0 &&
+      login <= now &&
+      (protection?.login_cleared_at || 0) < login
+      ? login + (policy?.login_protection_minutes ?? 180) * 60_000
+      : 0
   )
-  if (health?.status === 'degraded' || vm?.client_account?.has_5h_limit === false) return loginEnd
-  const resets = [protection?.reached_5h_reset_at || 0, protection?.previous_5h_reset_at || 0]
-  const latestReset = Math.max(0, ...resets.filter((at) => at > clearedAt && at <= now))
-  return Math.max(loginEnd, latestReset ? latestReset + 5 * hour : 0)
+  if (
+    policy?.reset_protection_enabled === false ||
+    health?.status === 'degraded' ||
+    vm?.client_account?.has_5h_limit === false
+  )
+    return loginEnd
+  const resets = [
+    protection?.reached_5h_reset_at || 0,
+    protection?.previous_5h_reset_at || 0,
+  ]
+  const latestReset = Math.max(
+    0,
+    ...resets.filter((at) => at > clearedAt && at <= now)
+  )
+  return Math.max(
+    loginEnd,
+    latestReset
+      ? latestReset + (policy?.reset_protection_minutes ?? 300) * 60_000
+      : 0
+  )
 }
 
 export function residentCooldownUntil(vm: Vm | undefined, now = Date.now()) {
   if (vm?.codex_dispatch?.rush)
-    return /429|rate_limit/.test(vm.manual_cooldown?.reason || '') ? vm.manual_cooldown?.until || 0 : 0
+    return /429|rate_limit/.test(vm.manual_cooldown?.reason || '')
+      ? vm.manual_cooldown?.until || 0
+      : 0
   if (
     vm?.manual_cooldown?.reason === 'manual' &&
     vm.manual_cooldown.until === null
@@ -579,23 +597,60 @@ export function accountCooldownTone(
   const health = vm?.account_health?.status
   if (health === 'login_required')
     return { key: 'login_required', text: '掉登录', cls: 'login' }
-  const manual = vm?.codex_dispatch?.rush && !/429|rate_limit/.test(vm.manual_cooldown?.reason || '') ? null : vm?.manual_cooldown
-  if (manual?.reason === 'manual' && (manual.until === null || manual.until > now))
+  const manual =
+    vm?.codex_dispatch?.rush &&
+    !/429|rate_limit/.test(vm.manual_cooldown?.reason || '')
+      ? null
+      : vm?.manual_cooldown
+  if (
+    manual?.reason === 'manual' &&
+    (manual.until === null || manual.until > now)
+  )
     return { key: 'cool', text: '手动冷却', cls: 'off' }
   if (health === 'degraded')
     return { key: 'cool', text: '降智冷却', cls: 'caution' }
-  if (residentProtectionUntil(vm, now) > now ||
-      (!vm?.codex_dispatch?.rush && vm?.availability?.reason === 'account_protection_cooldown' &&
-        (vm.availability.until ?? vm.restriction_until ?? 0) > now))
+  if (
+    residentProtectionUntil(vm, now) > now ||
+    (!vm?.codex_dispatch?.rush &&
+      vm?.availability?.reason === 'account_protection_cooldown' &&
+      (vm.availability.until ?? vm.restriction_until ?? 0) > now)
+  )
     return { key: 'cool', text: '账号保护冷却', cls: 'protection' }
   if ((manual?.until || 0) > now)
-    return { key: 'cool', text: manual?.reason === 'test_failed' ? '测试失败冷却' : /429|rate_limit/.test(manual?.reason || '') ? '限流冷却' : '运行冷却', cls: 'caution' }
-  if (vm?.availability?.key === 'cool' && isCodexVm(vm) && !codexQuotaTone(vm) &&
-      vm.account_health?.status !== 'testing' && vm.account_health?.status !== 'review_required') {
+    return {
+      key: 'cool',
+      text:
+        manual?.reason === 'test_failed'
+          ? '测试失败冷却'
+          : /429|rate_limit/.test(manual?.reason || '')
+            ? '限流冷却'
+            : '运行冷却',
+      cls: 'caution',
+    }
+  if (
+    vm?.availability?.key === 'cool' &&
+    isCodexVm(vm) &&
+    !codexQuotaTone(vm) &&
+    vm.account_health?.status !== 'testing' &&
+    vm.account_health?.status !== 'review_required'
+  ) {
     const reason = vm.availability.reason || ''
-    if (/^(account_cooldown|account_protection_cooldown|manual_cooldown)$/.test(reason)) return null
-    const text = /auth/i.test(reason) ? '授权冷却' : /429|rate_limit/i.test(reason) ? '限流冷却' : vm.availability.text
-    return { key: 'cool', text: text && text !== '冷却中' ? text : '运行冷却', cls: 'caution' }
+    if (
+      /^(account_cooldown|account_protection_cooldown|manual_cooldown)$/.test(
+        reason
+      )
+    )
+      return null
+    const text = /auth/i.test(reason)
+      ? '授权冷却'
+      : /429|rate_limit/i.test(reason)
+        ? '限流冷却'
+        : vm.availability.text
+    return {
+      key: 'cool',
+      text: text && text !== '冷却中' ? text : '运行冷却',
+      cls: 'caution',
+    }
   }
   return null
 }
@@ -651,16 +706,6 @@ export function poolStatus(vm: Vm | undefined, now = Date.now()): StatusTone {
     )
   }
   if (!vm?.has_token) return { key: 'none', text: '无凭证', cls: 'none' }
-  const fb = vm.fable || {}
-  const exp = credExpiry(vm)
-  if (
-    fb.banned &&
-    !fablePlanDenied(fb) &&
-    exp.cls !== 'ok' &&
-    exp.cls !== 'caution'
-  ) {
-    return { key: 'bad', text: '被吊销', cls: 'bad' }
-  }
   // 过期无 refresh 才是死票。有 refresh 时 leftover 过期 access 仍可刷。
   if (ticketExpiredDead(vm)) return { key: 'bad', text: '已过期', cls: 'bad' }
   if (vm.schedulable === false)
@@ -672,10 +717,6 @@ export function poolStatus(vm: Vm | undefined, now = Date.now()): StatusTone {
     return { key: 'quota', text: '5h 限制', cls: 'warn' }
   if (windowLimited(vm.status_7d, u7))
     return { key: 'quota', text: '7d 限制', cls: 'warn' }
-  const split = vm.weekly_split
-  if (split?.enabled && split.mode === 'fable_only') {
-    return { key: 'quota', text: '普通限制', cls: 'warn' }
-  }
   if (windowWarn(vm.status_5h, u5) || vm.near_limit) {
     return { key: 'quota', text: '5h 警告', cls: 'caution' }
   }
@@ -744,30 +785,14 @@ export function openaiPlanLabel(planType: unknown): string {
   }
 }
 
-export function claudeTier(vm: Vm | undefined): StatusTone {
+export function accountPlan(vm: Vm | undefined): StatusTone {
   if (isCodexVm(vm)) {
     if (!vm?.has_token)
       return { key: 'none', label: '—', cls: 'none', text: '—' }
     const plan = openaiPlanLabel(vm?.plan_type || vm?.chatgpt_plan_type)
     return { key: 'codex', label: plan, cls: 'codex', text: plan }
   }
-  if (!vm?.has_token) return { key: 'none', label: '—', cls: 'none', text: '—' }
-  if (vm.usage_has_fable === false)
-    return { key: 'pro', label: 'Pro', cls: 'pro', text: 'Pro' }
-  const raw = String(vm.account_tier || '').toLowerCase()
-  const oi = vm.utilization_7d_oi
-  const oiN =
-    oi == null ? null : Number(oi) > 1.5 ? Number(oi) / 100 : Number(oi)
-  const realFable =
-    vm.usage_has_fable === true ||
-    (oiN != null && Boolean(vm.reset_7d_oi || oiN < 1))
-  // Usage 里有 Fable 就是 Max。落盘 pro / hop 403 不能盖掉。
-  // 没有套餐证据时不要画成 Pro，否则 Max 探测未完成的槽会一直显示 Pro。
-  if (realFable || raw === 'max')
-    return { key: 'max', label: 'Max', cls: 'max', text: 'Max' }
-  if (raw === 'pro')
-    return { key: 'pro', label: 'Pro', cls: 'pro', text: 'Pro' }
-  return { key: 'pro', label: 'Pro', cls: 'pro', text: 'Pro' }
+  return { key: 'none', label: '—', cls: 'none', text: '—' }
 }
 
 export function vmBuckets(vms: Vm[]) {
@@ -777,8 +802,14 @@ export function vmBuckets(vms: Vm[]) {
     // （quota / sessions / cool），没有同名桶，`key in b` 会静默漏掉这些槽位。
     // 账号保护和掉登录沿用健康评分的受限与异常权重。
     const cls = accountStatus(vm).cls
-    const bucket = cls === 'protection' ? 'warn' : cls === 'login' ? 'bad' :
-      cls in b ? (cls as keyof typeof b) : 'none'
+    const bucket =
+      cls === 'protection'
+        ? 'warn'
+        : cls === 'login'
+          ? 'bad'
+          : cls in b
+            ? (cls as keyof typeof b)
+            : 'none'
     b[bucket] += 1
   }
   return b

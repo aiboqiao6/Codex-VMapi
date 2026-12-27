@@ -10,8 +10,6 @@ import { isApiError } from '@/lib/api'
  * 并在 UI 上按来源提前禁用按钮，让用户根本触发不到。
  */
 const HINTS: Record<string, string> = {
-  session_stale_relogin:
-    'sessionKey 已失效：请重新登录 claude.ai 取新的 sessionKey 再导入。',
   cloudflare_challenge:
     '被 Cloudflare 拦截：该槽的 SOCKS5 线路已被风控，换一条代理线后重试。',
   import_failed: '导入失败：请确认粘贴的凭证完整无误。',

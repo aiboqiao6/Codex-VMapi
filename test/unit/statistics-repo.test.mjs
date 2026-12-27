@@ -7,7 +7,7 @@ import { closeDatabase, createDatabase, openDatabase } from '../../src/lib/db/da
 import { UsageLogsRepo } from '../../src/lib/db/repos/usage-logs-repo.mjs'
 import { StatisticsRepo, resolveWindow } from '../../src/lib/db/repos/statistics-repo.mjs'
 import { createPanelHandler } from '../../src/lib/admin/panel-routes.mjs'
-import { codexBodyToAnthropicMessage } from '../../src/lib/protocol/codex-convert.mjs'
+import { disjointOpenaiUsage } from '../../src/lib/protocol/openai-usage.mjs'
 
 let seq = 0
 
@@ -253,7 +253,7 @@ test('API OpenAI replies converted to non-streaming Anthropic retain disjoint hi
           input_tokens_details: { cached_tokens: 80, cache_write_tokens: cacheWrite },
         },
       }
-      const message = codexBodyToAnthropicMessage(upstream)
+      const message = { usage: disjointOpenaiUsage(upstream.usage) }
       // The API backend persists result.body.usage first. For an assembled
       // Anthropic reply it has already subtracted cache reads and writes.
       seed(db, [

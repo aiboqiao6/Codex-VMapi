@@ -26,8 +26,7 @@ export function accountEntries(
         !!vm.has_token &&
         !vm.maintenance &&
         !vm.node_id &&
-        (vm.claude_backend === 'original_cli' ||
-          vm.codex_backend === 'official_native' ||
+        (vm.codex_backend === 'official_native' ||
           (vm.codex_backend == null &&
             vm.oauth_source === 'official-auth-json')),
     })),

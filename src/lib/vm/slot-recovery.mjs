@@ -381,7 +381,7 @@ export async function diagnoseSlotServices(
 export async function powerOnSlot({ projectRoot, id, proxyPool, routing = {}, fillTimezone = null, ops = {} }) {
   let vm = getVm(projectRoot, id)
   if (!vm) return { ok: false, status: 404, code: 'vm_not_found', error: 'vm not found' }
-  if (vm.claude_backend || ['anthropic', 'claude'].includes(vm.platform))
+  if (!isCodexVm(vm))
     return { ok: false, status: 410, code: 'account_platform_retired', error: '该账号平台已停用' }
   if (usesOfficialNativeCodex(vm) && !accountNetworkAllowed(projectRoot, id))
     return { ok: false, status: 503, code: 'account_network_hold', error: '账号网络保护已开启' }
@@ -685,7 +685,7 @@ export function createSlotBridgeHealer({
       }
       // Watchdog targets are panel summaries; kin-egress needs the record's credentialed proxy.
       const proxy = (ops.getVm || getVm)(projectRoot, vm.id)?.proxy
-      if (isCodexVm(vm) || vm.claude_backend === 'original_cli' || !hasBoundExit(proxy) || isLocalEgressProxy(proxy) || proxyBlockedReason(proxy)) continue
+      if (isCodexVm(vm) || !hasBoundExit(proxy) || isLocalEgressProxy(proxy) || proxyBlockedReason(proxy)) continue
       if (seenProxies.has(proxy.id)) continue
       seenProxies.add(proxy.id)
       if (egressAlive(proxy.id) || !due(`egress:${proxy.id}`)) continue

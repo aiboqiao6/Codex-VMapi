@@ -6,7 +6,6 @@
     "header_keys": [
       "x-session-id",
       "x-conversation-id",
-      "x-claude-code-session-id",
       "session-id",
       "thread-id"
     ],
@@ -21,7 +20,6 @@
   "concurrency": {
     "default_max_per_account": 2,
     "default_key_concurrency": 2,
-    "fable_max_per_account": 4,
     "default_max_rpm": 0
   },
   "quota": {
@@ -33,11 +31,7 @@
     "critical_band": 0.05,
     "gate_overshoot": 0.05,
     "large_cold_uncached_tokens": 100000,
-    "guard_large_cold": true,
-    "weekly_split": {
-      "enabled": false,
-      "fable_share": 0.5
-    }
+    "guard_large_cold": true
   },
   "tiers": {
     "default": {
@@ -142,21 +136,15 @@
       "openai.completions": {
         "mode": "convert",
         "enabled": true
-      },
-      "anthropic.messages": {
-        "mode": "reject",
-        "enabled": false
       }
     },
     "convert": {
       "chat_to_codex": false,
-      "completions_to_codex": false,
-      "anthropic_to_codex": false
+      "completions_to_codex": false
     },
     "clients": {
       "official_codex": "allow",
       "openai_compatible": "allow",
-      "claude_code": "reject",
       "unknown": "allow"
     },
     "quota": {
@@ -180,36 +168,13 @@
     }
   },
   "compatibility": {
-    "persona_preset": "official_full",
-    "overlay_preset": "off",
-    "persona_park": false,
     "cache_ttl": "1h",
     "min_max_tokens": {
       "enabled": true,
       "value": 128
     },
-    "cch_enabled": true,
     "thinking_display": "summarized",
-    "auto_compact_window": null,
-    "persona_templates": {
-      "official": [],
-      "official_full": [],
-      "zero": [],
-      "custom": []
-    },
-    "persona_inject": "official_full"
-  },
-  "official_cc": {
-    "enabled": true,
-    "wipe": true,
-    "apply_seed": true,
-    "reconcile_fingerprint": true,
-    "sync_telemetry": false,
-    "hello_prompt": "hello",
-    "timeout_ms": 240000,
-    "memory": "500m",
-    "resident": false,
-    "inference": "cli-hop"
+    "auto_compact_window": null
   },
   "usage_probe": {
     "enabled": false,
@@ -220,47 +185,6 @@
     "run_on_start": true,
     "concurrency": 2,
     "timeout_ms": 60000
-  },
-  "health_probe": {
-    "enabled": false,
-    "interval_sec": 600,
-    "cache_ttl_sec": 900,
-    "max_stale_sec": 900,
-    "cache_models": [],
-    "cache_model": "",
-    "intercept_unofficial": true,
-    "intercept_warmup": true,
-    "fail_closed": true,
-    "run_on_start": true,
-    "probe_all_slots": false,
-    "concurrency": 2,
-    "real": {
-      "model": "claude-haiku-4-5",
-      "prompt": "hello",
-      "max_tokens": 64,
-      "timeout_ms": 60000,
-      "outbound_mode": "official",
-      "vm_ids": [],
-      "openai_model": ""
-    },
-    "match": {
-      "max_tokens": 32,
-      "max_prompt_chars": 16,
-      "prompts": [
-        "hi",
-        "hello",
-        "ping",
-        "test",
-        "健康"
-      ],
-      "require_no_system": true,
-      "require_no_tools": true,
-      "require_single_user": true,
-      "skip_official": true,
-      "allow_missing_max_tokens": true,
-      "sub2api_account_test": true,
-      "ua_regex": ""
-    }
   },
   "notify": {
     "enabled": false,
@@ -315,8 +239,5 @@
     },
     "mac_oui": "52:54:00",
     "allow_tcg": false
-  },
-  "telemetry": {
-    "upload_interval_seconds": 600
   }
 }

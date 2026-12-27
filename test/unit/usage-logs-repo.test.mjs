@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createDatabase } from '../../src/lib/db/database.mjs'
 import { UsageLogsRepo } from '../../src/lib/db/repos/usage-logs-repo.mjs'
-import { codexBodyToAnthropicMessage } from '../../src/lib/protocol/codex-convert.mjs'
+import { disjointOpenaiUsage } from '../../src/lib/protocol/openai-usage.mjs'
 import { estimateWindow } from '../../src/lib/admin/window-estimate.mjs'
 
 let seq = 0
@@ -315,7 +315,7 @@ test('converted non-streaming Anthropic API usage stays disjoint in UsageLogsRep
         input_tokens_details: { cached_tokens: 80, cache_write_tokens: 0 },
       },
     }
-    const message = codexBodyToAnthropicMessage(upstream)
+    const message = { usage: disjointOpenaiUsage(upstream.usage) }
     seed(repo, [
       {
         user_id: 'u1',

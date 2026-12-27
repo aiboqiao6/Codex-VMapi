@@ -3,7 +3,7 @@ import type { ModelsPayload } from '@/types/panel-models'
 import { api } from '@/lib/api'
 import type { PolicyPayload } from '@/features/models/policy'
 
-export function modelPolicyQueryOptions(platform: 'anthropic' | 'openai' = 'anthropic') {
+export function modelPolicyQueryOptions(platform: 'openai' = 'openai') {
   return queryOptions({
     queryKey: ['panel', 'model-policy', platform] as const,
     queryFn: () => api<PolicyPayload>(`/api/panel/model-policy?platform=${platform}`),

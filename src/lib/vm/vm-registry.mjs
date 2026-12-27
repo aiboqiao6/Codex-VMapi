@@ -7,22 +7,14 @@ import { dispatchSettings, dispatchQuota, rushEnabled } from '../pool/codex-disp
 import fs from 'node:fs'
 import path from 'node:path'
 import { atomicWriteJson, invalidateReadCache, listVmRecordFiles, readJsonCached } from './vm-file.mjs'
-import {
-  hasAccessPresence,
-  hasCredentialPresence,
-  hasRefreshPresence,
-  clearVmQuotaRestriction,
-  markVmRestriction,
-  expiresAtToMs,
-} from '../oauth/oauth-credentials.mjs'
+import { hasCredentialPresence, clearVmQuotaRestriction, markVmRestriction } from '../oauth/oauth-credentials.mjs'
 import { isManualScheduleLocked } from '../pool/schedule-policy.mjs'
-import { isCredentialRefreshFailed, isLeftoverQuotaScheduleOff } from '../pool/availability.mjs'
+import { isLeftoverQuotaScheduleOff } from '../pool/availability.mjs'
 import { manualScheduleLevelOf, parseScheduleLevelInput } from '../pool/credential-weight.mjs'
 import { vmQuotaOverrideOf } from '../pool/vm-quota-override.mjs'
 import { activeHoursOf, parseActiveHoursInput } from '../pool/active-hours.mjs'
 import { normalizeOwnerId, vmOriginOf, vmOwnerId, VM_ORIGIN } from '../admin/resource-owner.mjs'
 import { isCodexVm, normalizeVmKind } from './vm-kind.mjs'
-import { canClaudeResetCredits } from '../oauth/credential-mode.mjs'
 import { validTimezone } from '../core/timezone.mjs'
 import {
   extraFromCodexHeaders,
@@ -30,13 +22,12 @@ import {
   buildCodexUsageView,
   codexCreditsFromHeaders,
   codexQuotaPark,
-  hasSpendableCodexCredits,
 } from '../protocol/codex-usage.mjs'
 
 import { summarizeCodexSlot } from './codex-slot.mjs'
 import { evaluateCodexQuotaSchedule } from '../pool/codex-slot-pool.mjs'
 import {
-  effectiveOpenAIPolicy, evaluateOpenAIQuotaGate, normalizeOpenAIQuotaPolicy,
+  effectiveOpenAIPolicy, evaluateOpenAIQuotaGate, normalizeOpenAIQuotaPolicy, weeklyCreditsAvailable,
 } from '../pool/openai-quota-policy.mjs'
 import { applyResidentProtectionSample } from '../pool/resident-account-policy.mjs'
 import { runtimeKind } from './runtime-kind.mjs'
@@ -53,7 +44,7 @@ export function listVms(projectRoot, routing = null) {
     .map((f) => {
       try {
         const raw = readJsonCached(path.join(dir, f))
-        if (!raw?.id) return null
+        if (!raw?.id || !isCodexVm(raw)) return null
         return summarizeVm(raw, projectRoot, routing)
       } catch {
         return null
@@ -63,10 +54,12 @@ export function listVms(projectRoot, routing = null) {
 }
 
 export function getVm(projectRoot, id) {
-  return readJsonCached(path.join(projectRoot, 'vms', `${id}.json`))
+  const vm = readJsonCached(path.join(projectRoot, 'vms', `${id}.json`))
+  return isCodexVm(vm) ? vm : null
 }
 
 export function summarizeVm(vm, projectRoot = null, routing = null) {
+  if (!isCodexVm(vm)) return null
   const kind = normalizeVmKind(vm)
   const codex = kind.kind === 'codex' ? summarizeCodexSlot(projectRoot, vm) : null
   const quota = codex?.usage?.quota || {}
@@ -82,7 +75,6 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     machine: vm.machine || null,
     browser_environment: vm.browser_environment ? { schema: vm.browser_environment.schema, kernel: vm.browser_environment.kernel, name: vm.browser_environment.name, version: vm.browser_environment.version, state: vm.browser_environment.state } : null,
     inference_engine: vm.inference_engine || null,
-    persona_preset: vm.persona_preset || null,
     seed_policy: vm.seed_policy || null,
     region: vm.region || vm.zone || null,
     node_id: vm.node_id || null,
@@ -91,29 +83,18 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     family: kind.family,
     codex_kernel: kind.kind === 'codex',
     codex_backend: kind.kind === 'codex' ? vm.codex_backend || null : null,
-    claude_backend: kind.kind === 'claude' ? vm.claude_backend || null : null,
     native_handoff_required: vm.native_handoff_required === true,
-    email: kind.kind === 'codex' ? codex?.email || null : vm.claude?.email || null,
-    account_uuid: kind.kind === 'codex' ? null : vm.claude?.account_uuid || null,
-    org_uuid: kind.kind === 'codex' ? codex?.chatgpt_account_id || null : vm.claude?.org_uuid || null,
-    has_token: kind.kind === 'codex' ? !!codex?.has_token : hasAccessPresence(vm.claude),
-    expires_at: kind.kind === 'codex' ? codex?.expires_at || null : vm.claude?.expires_at || null,
-    refreshed_at:
-      kind.kind === 'codex'
-        ? vm.codex_backend === 'official_native'
-          ? codex?.refreshed_at || null
-          : vm.codex?.usage?.snapshot?.updated_at || null
-        : vm.claude?.refreshed_at || null,
-    oauth_source: kind.kind === 'codex' ? (vm.codex_backend === 'official_native' ? 'official-auth-json' : 'codex-credentials') : vm.claude?.source || null,
-    credential_mode: kind.kind === 'codex' ? 'oauth' : vm.claude?.mode || 'oauth',
-    can_claude_reset: canClaudeResetCredits(vm, {
-      hasToken: kind.kind === 'codex' ? !!codex?.has_token : hasAccessPresence(vm.claude),
-    }),
-    auth_scheme: kind.kind === 'codex' ? null : vm.claude?.auth_scheme || null,
-    has_refresh: kind.kind === 'codex' ? !!codex?.has_refresh : hasRefreshPresence(vm.claude),
-    refresh_error: kind.kind === 'codex' ? null : vm.claude?.refresh_error || null,
-    account_tier:
-      kind.kind === 'codex' ? 'codex' : vm.claude?.account_tier || (hasAccessPresence(vm.claude) ? 'pro' : null),
+    email: codex?.email || null,
+    account_uuid: null,
+    org_uuid: codex?.chatgpt_account_id || null,
+    has_token: !!codex?.has_token,
+    expires_at: codex?.expires_at || null,
+    refreshed_at: vm.codex_backend === 'official_native' ? codex?.refreshed_at || null : vm.codex?.usage?.snapshot?.updated_at || null,
+    oauth_source: vm.codex_backend === 'official_native' ? 'official-auth-json' : 'codex-credentials',
+    credential_mode: 'oauth',
+    has_refresh: !!codex?.has_refresh,
+    refresh_error: null,
+    account_tier: 'codex',
     has_session_key: false,
     max_concurrency: kind.kind === 'codex' ? openAIPolicy.max_concurrency : (vm.policy?.maxConcurrency ?? 2),
     max_concurrency_override:
@@ -145,7 +126,6 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     timezone_source: vm.timezone_source || 'auto',
     locale: vm.locale || null,
     proxy: vm.proxy ? { ...vm.proxy, password: vm.proxy.password ? '***' : (vm.proxy.password ?? null) } : null,
-    claude_code_version: vm.claude_code_version || null,
     stats: vm.stats || {},
     fingerprint: vm.fingerprint || null,
     schedulable: vm.schedulable !== false,
@@ -159,8 +139,8 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     account_testing_enabled: vm.account_testing_enabled !== false,
     schedule_manual: vm.schedule_manual === true,
     schedule_disabled_reason: vm.schedule_disabled_reason || null,
-    temp_unschedulable_until: vm.claude?.temp_unschedulable_until || vm.temp_unschedulable_until || null,
-    temp_unschedulable_reason: vm.claude?.temp_unschedulable_reason || vm.temp_unschedulable_reason || null,
+    temp_unschedulable_until: vm.temp_unschedulable_until || null,
+    temp_unschedulable_reason: vm.temp_unschedulable_reason || null,
     owner_user_id: normalizeOwnerId(vm.owner_user_id),
     origin: vmOriginOf(vm),
     proxy_id: vm.proxy?.id || null,
@@ -192,7 +172,6 @@ export function summarizeVm(vm, projectRoot = null, routing = null) {
     plan_type: codex?.plan_type || null,
     chatgpt_subscription_active_until: kind.kind === 'codex' ? codex?.chatgpt_subscription_active_until || null : null,
     chatgpt_plan_type: kind.kind === 'codex' ? codex?.chatgpt_plan_type || null : null,
-    claude_reset_credits: kind.kind === 'codex' ? null : vm.claude_reset_credits || null,
   }
 }
 
@@ -203,22 +182,6 @@ export function getActiveVmId(projectRoot) {
   } catch {
     return null
   }
-}
-
-export function persistAccountTier(projectRoot, vmId, tier, { source = null } = {}) {
-  const key = String(tier || '').toLowerCase()
-  if (key !== 'pro' && key !== 'max') return null
-  const file = path.join(projectRoot, 'vms', `${vmId}.json`)
-  if (!fs.existsSync(file)) return null
-  const vm = JSON.parse(fs.readFileSync(file, 'utf8'))
-  vm.claude = vm.claude || {}
-  if (vm.claude.account_tier_source === 'profile' && source !== 'profile' && source !== 'usage') return vm
-  if (vm.claude.account_tier === key && (vm.claude.account_tier_source || null) === source) return vm
-  vm.claude.account_tier = key
-  vm.claude.account_tier_source = source
-  vm.updated_at = new Date().toISOString()
-  atomicWriteJson(file, vm, { mode: 0o600 })
-  return vm
 }
 
 /**
@@ -258,7 +221,7 @@ export function persistCodexUsage(
     const credits = codexCreditsFromHeaders(headers || {}, now)
     if (credits) vm.codex.credits = credits
     const parked = codexQuotaPark({ ...merged, codex_limited_until: null }, now, {
-      waiveWindowCaps: hasSpendableCodexCredits(vm, now),
+      waiveWindowCaps: weeklyCreditsAvailable(vm, now, policy),
     })
     const keepUntil = rushEnabled(vm) ? Date.parse(cached.codex_limited_until) || 0 : 0
     if (parked.limited || keepUntil > now) merged.codex_limited_until = new Date(Math.max(parked.until || 0, keepUntil)).toISOString()
@@ -268,7 +231,7 @@ export function persistCodexUsage(
   vm.codex.usage = buildCodexUsageView(extraToCodexSnapshot(merged))
   if (fromHeaders && vm.client_account?.has_5h_limit !== false && merged.codex_has_5h_limit !== false) {
     const five = buildCodexUsageView(fromHeaders).windows.find((window) => window.id === '5h')
-    applyResidentProtectionSample(vm, { primary: five, observed_at: now }, now)
+    applyResidentProtectionSample(vm, { primary: five, observed_at: now }, now, policy)
   }
   vm.updated_at = new Date(now).toISOString()
   atomicWriteJson(file, vm, { mode: 0o600 })
@@ -291,7 +254,6 @@ export function syncCodexQuotaSchedule(projectRoot, vm, { now = Date.now(), poli
     if (until == null && /_local$/.test(ev.reason || '')) clearVmQuotaRestriction(file)
     const next = markVmRestriction(file, { until, reason: ev.reason })
     if (next) {
-      vm.claude = next.claude
       vm.temp_unschedulable_until = next.temp_unschedulable_until
       vm.temp_unschedulable_reason = next.temp_unschedulable_reason
     }
@@ -305,7 +267,6 @@ export function syncCodexQuotaSchedule(projectRoot, vm, { now = Date.now(), poli
   if (ev.action === 'clear' || ev.action === 'enable') {
     const next = clearVmQuotaRestriction(file)
     if (next) {
-      vm.claude = next.claude
       delete vm.temp_unschedulable_until
       delete vm.temp_unschedulable_reason
     }
@@ -430,10 +391,6 @@ function applySlotEnginePatch(vm, patch = {}) {
     if (patch.inference_engine) vm.inference_engine = patch.inference_engine
     else delete vm.inference_engine
   }
-  if (Object.prototype.hasOwnProperty.call(patch, 'persona_preset')) {
-    if (patch.persona_preset) vm.persona_preset = patch.persona_preset
-    else delete vm.persona_preset
-  }
   if (Object.prototype.hasOwnProperty.call(patch, 'dataplane')) {
     if (patch.dataplane) vm.dataplane = patch.dataplane
     else delete vm.dataplane
@@ -444,6 +401,7 @@ export function persistSlotEnginePolicy(projectRoot, vmId, patch = {}) {
   const file = path.join(projectRoot, 'vms', `${vmId}.json`)
   if (!fs.existsSync(file)) return null
   const vm = JSON.parse(fs.readFileSync(file, 'utf8'))
+  if (!isCodexVm(vm)) return null
   applySlotEnginePatch(vm, patch)
   vm.updated_at = new Date().toISOString()
   atomicWriteJson(file, vm, { mode: 0o600 })
@@ -481,29 +439,9 @@ export function clearActiveVm(projectRoot) {
 /** Statuses that mean the slot is actually down — not a soft UI pause. */
 const HARD_UNAVAILABLE = new Set(['stopped', 'dead', 'error', 'disabled'])
 
-export function vmHasClaudeCredential(vm) {
-  return hasCredentialPresence(vm?.claude)
-}
-
-/**
- * Credential presence for whichever platform the slot actually runs.
- *
- * A GPT/Codex slot keeps its OAuth in `codex-credentials.json`; `vm.claude` only
- * holds a stub (`refresh_error: 'credential_required'`). Probing the Claude bag
- * therefore reports "no credential" for a perfectly healthy GPT seat, so every
- * caller that parks what looks credential-less (slot start, proxy reload, proxy
- * re-enable) silently drops the whole GPT pool as `no_credential`.
- */
 export function vmHasSchedulableCredential(vm, projectRoot = null) {
-  if (!vm) return false
-  if (!isCodexVm(vm)) {
-    if (!vmHasClaudeCredential(vm)) return false
-    // An expired access token with a recorded refresh failure is not a live
-    // credential: the worker cannot rotate it, every hop will answer 401.
-    const expMs = expiresAtToMs(vm.claude?.expires_at)
-    if (expMs && expMs > Date.now()) return true
-    return !isCredentialRefreshFailed({ vm, now: Date.now() })
-  }
+  if (!isCodexVm(vm)) return false
+  if (!projectRoot) return !!(vm.has_token || vm.has_refresh || vm.codex?.has_token || hasCredentialPresence(vm.codex || {}))
   const codex = summarizeCodexSlot(projectRoot, vm)
   return !!(codex?.has_token || codex?.has_refresh)
 }
@@ -511,12 +449,12 @@ export function vmHasSchedulableCredential(vm, projectRoot = null) {
 /**
  * Soft `paused` is only a UI mark written by setVmSchedulable(false).
  * If schedulable is back on, the account must remain selectable.
- * Empty inventory slots (no Claude token) stay out of the pool.
+ * Empty inventory slots (no Codex token) stay out of the pool.
  */
 export function isVmScheduleReady(vm, { allowMissingCredential = false } = {}) {
   if (!vm) return false
   if (vm.schedulable === false && !isLeftoverQuotaScheduleOff(vm)) return false
-  if (!allowMissingCredential && !vmHasClaudeCredential(vm)) return false
+  if (!allowMissingCredential && !vmHasSchedulableCredential(vm)) return false
   const status = String(vm.status || '').toLowerCase()
   if (HARD_UNAVAILABLE.has(status)) return false
   return true

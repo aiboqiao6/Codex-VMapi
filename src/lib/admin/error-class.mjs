@@ -28,7 +28,6 @@ const CODE_MAP = {
   api_key_expired: 'auth',
   key_group_mismatch: 'request',
   vm_pool_unavailable: 'request',
-  claude_code_only: 'request',
   invalid_json: 'request',
   body_too_large: 'request',
   empty_body: 'request',
@@ -57,7 +56,6 @@ const CODE_MAP = {
   pool_queue_timeout: 'overloaded',
   pool_overload_cooldown: 'overloaded',
   pool_rate_limited: 'rate_limit',
-  fable_requires_max: 'rate_limit',
   user_concurrency_limit: 'quota',
   account_pool_exhausted: 'unavailable',
   api_pool_exhausted: 'unavailable',
@@ -126,7 +124,6 @@ export const SLA_OK_ERROR_CODES = new Set([
   'policy_blocked',
   'key_group_mismatch',
   'vm_pool_unavailable',
-  'claude_code_only',
   // Pool queue full / timeout moved from 429 to 529; SLA keeps counting them as it did at 429.
   'pool_overloaded',
   'pool_wait_queue_full',
@@ -172,7 +169,6 @@ export function ingressAuthSql() {
 
 /**
  * The muted `auth` class, matching `classifyRequestError`: a slotless 401/403 is ingress auth
- * unless its code already names another class. Policy refusals (claude_code_only,
  * key_group_mismatch, distill_blocked…) are 403s too and must stay visible.
  */
 function mutedAuthSql() {

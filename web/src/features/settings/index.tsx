@@ -24,6 +24,8 @@ import { SettingsSkeleton } from '@/features/settings/settings-skeleton'
 import { Socks5Pane } from '@/features/settings/socks5-pane'
 import { StickyPane } from '@/features/settings/sticky-pane'
 import { AccountsPane } from './accounts-pane'
+import { QuotaProtectionPane } from './quota-protection-pane'
+import { recordOf } from './quota-values'
 import { RequestsPane } from './requests-pane'
 import { settingsPatch, settingsValidation } from './settings-patch'
 import { SystemPromptPane } from './system-prompt-pane'
@@ -68,7 +70,11 @@ export function SettingsPage() {
       })
     },
     onSuccess: async () => {
-      toast.success('已保存；系统提示词按页面说明在新会话中生效')
+      toast.success(
+        tab === 'quota-protection'
+          ? '额度保护设置已保存'
+          : '已保存；系统提示词按页面说明在新会话中生效'
+      )
       acceptNextServer.current = true
       await Promise.all([
         qc.invalidateQueries({ queryKey: routingQueryOptions().queryKey }),
@@ -181,6 +187,24 @@ export function SettingsPage() {
                         account_testing: value,
                       },
                     }))
+                  }
+                />
+              ) : null}
+              {tab === 'quota-protection' ? (
+                <QuotaProtectionPane
+                  quota={recordOf(recordOf(draft.codex).quota)}
+                  disabled={save.isPending || !ready}
+                  onChange={(patch) =>
+                    setDraft((current) => {
+                      const codex = recordOf(current.codex)
+                      return {
+                        ...current,
+                        codex: {
+                          ...codex,
+                          quota: { ...recordOf(codex.quota), ...patch },
+                        },
+                      }
+                    })
                   }
                 />
               ) : null}

@@ -14,6 +14,18 @@ export const OPENAI_MAX_5H_FRACTION = 0.95
 export const OPENAI_QUOTA_DEFAULTS = Object.freeze({
   limit_5h: 0.95,
   limit_7d: 1,
+  login_protection_enabled: true,
+  login_protection_minutes: 180,
+  reset_protection_enabled: true,
+  reset_threshold_percent: 70,
+  reset_protection_minutes: 300,
+  near_limit_points: 5,
+  near_limit_concurrency: 1,
+  quota_cache_seconds: 60,
+  sync_interval_seconds: 60,
+  weekly_credits_enabled: true,
+  credit_cache_minutes: 10,
+  rate_limit_seconds: 60,
   max_concurrency: 2,
   max_rpm: 0,
   max_sessions: 0,
@@ -22,6 +34,15 @@ export const OPENAI_QUOTA_DEFAULTS = Object.freeze({
 export const OPENAI_QUOTA_LIMITS = Object.freeze({
   limit_5h: { min: 0.3, max: OPENAI_MAX_5H_FRACTION },
   limit_7d: { min: 0.3, max: 1 },
+  login_protection_minutes: { min: 1, max: 10080 },
+  reset_threshold_percent: { min: 1, max: 100 },
+  reset_protection_minutes: { min: 1, max: 10080 },
+  near_limit_points: { min: 0, max: 30 },
+  near_limit_concurrency: { min: 1, max: 256 },
+  quota_cache_seconds: { min: 5, max: 600 },
+  sync_interval_seconds: { min: 10, max: 3600 },
+  credit_cache_minutes: { min: 1, max: 60 },
+  rate_limit_seconds: { min: 1, max: 86400 },
   max_concurrency: { min: 1, max: 256 },
   max_rpm: { min: 0, max: 1_000_000 },
   max_sessions: { min: 0, max: 256 },
@@ -40,6 +61,11 @@ function integer(value) {
 }
 
 function normalizedValue(key, value, { strict = false } = {}) {
+  if (typeof OPENAI_QUOTA_DEFAULTS[key] === 'boolean') {
+    if (typeof value === 'boolean') return value
+    if (strict) throw new TypeError(`codex.quota.${key} must be a boolean`)
+    return OPENAI_QUOTA_DEFAULTS[key]
+  }
   const limits = OPENAI_QUOTA_LIMITS[key]
   const n = key === 'limit_5h' || key === 'limit_7d' ? finite(value) : integer(value)
   if (n == null) {
@@ -107,10 +133,25 @@ export function openAISessionsOf(vm, policy = OPENAI_QUOTA_DEFAULTS) {
   return normalizeOpenAIQuotaPolicy(policy).max_sessions
 }
 
+// Use the same margin for candidate ranking, forced refresh and final admission.
+export function nearFiveHourLimit(vm, policy) {
+  const quota = dispatchQuota(vm, normalizeOpenAIQuotaPolicy(policy))
+  const used = vm?.codex?.extra?.codex_5h_used_percent ?? (vm?.utilization_5h ?? NaN) * 100
+  return quota.near_limit_points > 0 && vm?.client_account?.has_5h_limit !== false &&
+    vm?.codex?.extra?.codex_has_5h_limit !== false && Number.isFinite(used) &&
+    used >= quota.limit_5h * 100 - quota.near_limit_points
+}
+
+export function weeklyCreditsAvailable(vm, now, policy) {
+  const quota = normalizeOpenAIQuotaPolicy(policy)
+  return quota.weekly_credits_enabled && !rushEnabled(vm) &&
+    hasSpendableCodexCredits(vm, now, quota.credit_cache_minutes * 60_000)
+}
+
 const OPEN_GATE = Object.freeze({ limited: false, reason: null, window: null, used: null, limit: null, until: null })
 
 export function evaluateOpenAIQuotaGate(vm, policy = OPENAI_QUOTA_DEFAULTS, now = Date.now()) {
-  const credits = !rushEnabled(vm) && hasSpendableCodexCredits(vm, now)
+  const credits = weeklyCreditsAvailable(vm, now, policy)
   const effective = dispatchQuota(vm, normalizeOpenAIQuotaPolicy(policy))
   const extra = vm?.codex?.extra || vm?.codex_extra || {}
   const stored = vm?.codex_usage || vm?.codex?.usage || {}

@@ -1,6 +1,6 @@
 import type { Vm } from '@/types/panel-vm'
 import { fmtNum } from '@/lib/format'
-import { isCodexVm, platformLabel } from '@/lib/vm-kind'
+import { platformLabel } from '@/lib/vm-kind'
 import { accountStatus } from '@/lib/vm-status'
 import { StatusMark } from '@/components/status-mark'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -29,7 +29,7 @@ export function VmStatusBoard({ vm, acc, today, conc }: VmStatusBoardProps) {
           <div className='flex justify-between'>
             <span>运行方式</span>
             <span>
-              独立 Docker / {isCodexVm(vm) ? '官方 Codex' : '原版 Claude CLI'}
+              独立 Docker / 官方 Codex
             </span>
           </div>
           <div className='flex justify-between'>

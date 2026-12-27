@@ -53,7 +53,6 @@ describe('shared account surfaces', () => {
               acc={{}}
               dash={{ data: undefined }}
               credType='oauth'
-              officialCc={false}
               u5={0}
               u7={0}
               tierKey='codex'
@@ -205,6 +204,17 @@ describe('account cooldown and batch output', () => {
     expect(accountCooldownTone(vm, login)).toMatchObject({ text: '账号保护冷却', cls: 'protection' })
     const nextReset = reset + 5 * 3_600_000
     expect(residentProtectionUntil(vm, reset)).toBe(nextReset)
+    const policy = {
+      limit_5h: 0.95, limit_7d: 1, max_concurrency: 2, max_rpm: 0, max_sessions: 0,
+      reason: null, restricted_until: null, concurrency_override: false, rpm_override: false,
+      sessions_override: false, login_protection_minutes: 10, reset_protection_minutes: 30,
+    }
+    const configured = { ...vm, openai_quota_policy: policy }
+    expect(residentProtectionUntil(configured, login)).toBe(login + 600_000)
+    expect(residentProtectionUntil(configured, reset)).toBe(reset + 1_800_000)
+    expect(residentProtectionUntil({
+      ...vm, openai_quota_policy: { ...policy, reset_protection_enabled: false, login_protection_enabled: false },
+    }, reset)).toBe(0)
     expect(accountCooldownTone(vm, nextReset - 1)?.cls).toBe('protection')
     expect(accountCooldownTone(vm, nextReset)).toBeNull()
     expect(accountCooldownTone({ ...vm, resident_protection: { login_at: login, login_cleared_at: login + 1 } }, login + 2)).toBeNull()

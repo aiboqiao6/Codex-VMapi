@@ -1,6 +1,6 @@
 /**
  * Managed-key schedule scope.
- * group_type all schedules every VM. anthropic/openai only schedule the checked VMs of that platform.
+ * group_type all schedules every VM. openai only schedule the checked VMs of that platform.
  * vm_pool_id schedules the pool's current members instead of a copied allowlist.
  * group_id (coding/other) is a rate multiplier and is not this field.
  */
@@ -15,7 +15,7 @@ const POOL_DENIAL = {
 }
 
 export function vmGroupType(vm) {
-  return isCodexVm(vm) ? 'openai' : 'anthropic'
+  return isCodexVm(vm) ? 'openai' : null
 }
 
 export function parseAllowedVms(value) {
@@ -43,13 +43,12 @@ export function parseAllowedVms(value) {
   ]
 }
 
-/** null when the value is present but not all/anthropic/openai. Empty uses fallback. */
+/** null when the value is present but not all/openai. Empty uses fallback. */
 export function normalizeGroupType(value, { fallback = 'all' } = {}) {
   if (value == null || value === '') return fallback
   if (value === 'pool') return null
   const v = String(value).trim().toLowerCase()
   if (v === 'all') return 'all'
-  if (v === 'anthropic' || v === 'claude') return 'anthropic'
   if (v === 'openai' || v === 'gpt' || v === 'codex') return 'openai'
   return null
 }
@@ -70,7 +69,7 @@ function poolIdOf(value) {
 
 export function keyScopeFromRecord(rec) {
   if (!rec) return { group_type: 'all', allowed_vms: [], vm_pool_id: null }
-  const group_type = normalizeGroupType(rec.group_type) || 'all'
+  const group_type = normalizeGroupType(rec.group_type) || 'unsupported'
   const vm_pool_id = poolIdOf(rec.vm_pool_id)
   return {
     group_type,
@@ -109,6 +108,7 @@ export function vmPoolDenial(scope) {
 }
 
 export function keyAllowsVm(scope, vm) {
+  if (!isCodexVm(vm)) return false
   if (scope?.vm_pool_id) {
     if (scope.vm_pool_error) return false
     if (!vm?.id || !(scope.allowed_vms || []).includes(vm.id)) return false
@@ -140,7 +140,7 @@ export function normalizeKeyScope(input = {}, { partial = false, current = null 
   if (hasType) {
     const parsed = normalizeGroupType(input.group_type, { fallback: null })
     if (!parsed) {
-      throw Object.assign(new Error('group_type 只能是 all、anthropic 或 openai'), { code: 'invalid_group_type' })
+      throw Object.assign(new Error('group_type 只能是 all 或 openai'), { code: 'invalid_group_type' })
     }
     group_type = parsed
   }
@@ -153,7 +153,7 @@ export function normalizeKeyScope(input = {}, { partial = false, current = null 
   }
   if (group_type === 'all') allowed_vms = []
   if (group_type !== 'all' && allowed_vms.length === 0) {
-    throw Object.assign(new Error('选择 anthropic 或 openai 时至少勾选一台 VM'), { code: 'key_vms_required' })
+    throw Object.assign(new Error('选择 openai 时至少勾选一台 VM'), { code: 'key_vms_required' })
   }
   return { group_type, allowed_vms, vm_pool_id: null }
 }

@@ -4,9 +4,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { AccountQuota } from '../../src/lib/pool/account-quota.mjs'
-import { officialMessagesBody } from '../../src/lib/protocol/anthropic-messages.mjs'
-import { PoolScheduler } from '../../src/lib/pool/pool-scheduler.mjs'
-import { FailoverRunner } from '../../src/lib/pool/failover-runner.mjs'
 import {
   estimatePromptTokens,
   estimateRequestRisk,
@@ -70,16 +67,12 @@ const largeColdRisk = {
 }
 
 function setUtil(q, id, { u5 = null, u7 = null } = {}) {
-  const headers = {}
-  if (u5 != null) {
-    headers['anthropic-ratelimit-unified-5h-utilization'] = String(u5)
-    headers['anthropic-ratelimit-unified-5h-status'] = 'allowed'
-  }
-  if (u7 != null) {
-    headers['anthropic-ratelimit-unified-7d-utilization'] = String(u7)
-    headers['anthropic-ratelimit-unified-7d-status'] = 'allowed'
-  }
-  q.ingestHeaders(id, headers)
+  const acc = q.ensure({ account_id: id })
+  const headers = acc.unified.headers ||= {}
+  if (u5 != null) headers['5h'] = { utilization: u5, status: 'allowed' }
+  if (u7 != null) headers['7d'] = { utilization: u7, status: 'allowed' }
+  headers.sampled_at = new Date().toISOString()
+  q.repo.save(acc)
 }
 
 test('79% admits a small request and rejects a single large cold with inflight=0', () => {
@@ -150,132 +143,6 @@ test('a same-percent header after settle keeps the stale large-cold block', () =
   assert.equal(q.canAccept('lag', { requestRisk: largeColdRisk }).reason, 'quota_guard_request_too_large')
 })
 
-test('official usage refresh clears stale band debt', () => {
-  const q = quota()
-  setUtil(q, 'off', { u5: 0.79 })
-  assert.equal(q.tryAcquire('off', { requestRisk: smallRisk }).ok, true)
-  q.noteBandSettled('off')
-  q.release('off')
-  q.ingestOAuthUsage('off', {
-    ok: true,
-    limits_present: true,
-    five_hour: { utilization: 0.79, status: 'allowed' },
-    seven_day: { utilization: 0.2, status: 'allowed' },
-    interpretations: { official: { five_hour: { utilization: 0.79, status: 'allowed' } } },
-  })
-  assert.equal(q.staleSettled.get('off') || 0, 0)
-})
-
-function schedulerProject() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-quota-sched-'))
-  const vms = path.join(root, 'vms')
-  fs.mkdirSync(vms, { recursive: true })
-  const write = (id, accountId) => {
-    const vm = {
-      id,
-      name: id,
-      status: 'running',
-      schedulable: true,
-      proxy_cli_enabled: true,
-      proxy: { id: `proxy-${id}`, url: `socks5h://127.0.0.1:${id === 'vm-01' ? 10001 : 10002}` },
-      runtime: { worker_socket: path.join(vms, id, 'run', 'worker.sock') },
-      policy: { maxConcurrency: 2, concurrencyOverride: true, weight: 1, priority: 0 },
-      claude: {
-        account_uuid: accountId,
-        account_tier: 'pro',
-        access_token: `access-${accountId}`,
-        refresh_token: `refresh-${accountId}`,
-        expires_at: Math.floor(Date.now() / 1000) + 3600,
-      },
-    }
-    fs.writeFileSync(path.join(vms, `${id}.json`), JSON.stringify(vm))
-  }
-  write('vm-01', 'account-1')
-  write('vm-02', 'account-2')
-  fs.writeFileSync(path.join(vms, 'active.json'), JSON.stringify({ active_vm: 'vm-01' }))
-  return root
-}
-
-class RuntimeRepo {
-  states = new Map()
-  get(id) {
-    return this.states.get(id) || null
-  }
-  clearExpired() {}
-  upsert(state) {
-    const next = { ...(this.states.get(state.account_id) || {}), ...state }
-    this.states.set(state.account_id, next)
-    return next
-  }
-}
-
-test('scheduler switches using requestRisk on the quotaRequest body estimate', async (t) => {
-  const root = schedulerProject()
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const accountQuota = quota()
-  setUtil(accountQuota, 'account-1', { u5: 0.79 })
-  setUtil(accountQuota, 'account-2', { u5: 0.2 })
-  const orig = accountQuota.canAccept.bind(accountQuota)
-  accountQuota.canAccept = (id, opts = {}) => orig(id, { ...opts, requestRisk: largeColdRisk })
-  const origAcq = accountQuota.tryAcquire.bind(accountQuota)
-  accountQuota.tryAcquire = (id, opts = {}) => origAcq(id, { ...opts, requestRisk: largeColdRisk })
-  const pool = new PoolScheduler({
-    projectRoot: root,
-    runtimeRepo: new RuntimeRepo(),
-    accountQuota,
-    workerHealth: async () => ({ ok: true, credential: { generation: 1, has_access: true } }),
-    config: { fallback_wait_timeout_ms: 5, sticky_wait_timeout_ms: 5 },
-  })
-  const selected = await pool.selectAndReserve({
-    model: 'claude-sonnet-4-5',
-    allowWait: false,
-    quotaRequest: { body: { messages: [{ role: 'user', content: 'x' }] } },
-  })
-  assert.equal(selected.ok, true)
-  assert.equal(selected.accountId, 'account-2')
-  selected.release()
-})
-
-test('all in-band accounts yield quota_guard_request_too_large', async (t) => {
-  const root = schedulerProject()
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const accountQuota = quota()
-  setUtil(accountQuota, 'account-1', { u5: 0.79 })
-  setUtil(accountQuota, 'account-2', { u5: 0.77 })
-  const orig = accountQuota.canAccept.bind(accountQuota)
-  accountQuota.canAccept = (id, opts = {}) => orig(id, { ...opts, requestRisk: largeColdRisk })
-  const pool = new PoolScheduler({
-    projectRoot: root,
-    runtimeRepo: new RuntimeRepo(),
-    accountQuota,
-    workerHealth: async () => ({ ok: true, credential: { generation: 1, has_access: true } }),
-    config: { fallback_wait_timeout_ms: 5, sticky_wait_timeout_ms: 5 },
-  })
-  const selected = await pool.selectAndReserve({
-    model: 'claude-sonnet-4-5',
-    allowWait: false,
-    quotaRequest: { body: { messages: [{ role: 'user', content: 'x' }] } },
-  })
-  assert.equal(selected.ok, false)
-  assert.equal(selected.reason, 'quota_guard_request_too_large')
-  const runner = new FailoverRunner({
-    scheduler: {
-      selectAndReserve: async () => selected,
-    },
-    config: { total_retry_deadline_ms: 50, fallback_wait_timeout_ms: 5 },
-  })
-  const result = await runner.runOnce({
-    requestId: 'r1',
-    canonicalBody: { model: 'claude-sonnet-4-5', messages: [] },
-    model: 'claude-sonnet-4-5',
-    callAttempt: async () => {
-      throw new Error('must not hop')
-    },
-  })
-  assert.equal(result.status, 429)
-  assert.equal(result.body.error.code, 'quota_guard_request_too_large')
-})
-
 test('peek does not record; unconfirmed attempts stay cold', () => {
   clearCachePrefixSessions()
   const body1 = { tools: [], system: 's', messages: [{ role: 'user', content: 'u1' }] }
@@ -329,7 +196,7 @@ test('output ceiling does not make a short prompt large in the critical band', (
     { role: 'assistant', content: 'Done. The test now passes.' },
   ]
   const turn = (n) => ({
-    model: 'claude-opus-5-5',
+    model: 'gpt-5.4',
     max_tokens: 128000,
     system,
     messages: [...history.slice(0, n), { role: 'user', content: `follow-up ${n}` }],
@@ -354,11 +221,7 @@ test('output ceiling does not make a short prompt large in the critical band', (
   assert.ok(fresh.uncachedTokens < 1000, `fresh uncached ${fresh.uncachedTokens}`)
   assert.equal(fresh.largeCold, false)
 
-  const filled = officialMessagesBody({
-    model: 'claude-opus-5-5',
-    messages: [{ role: 'user', content: 'hi' }],
-  })
-  assert.equal(filled.max_tokens, 128000)
+  const filled = { model: 'gpt-5.4', messages: [{ role: 'user', content: 'hi' }] }
   const omitted = estimateRequestRisk(filled, { accountId: account, sessionId: 'sess-omit' })
   assert.equal(omitted.largeCold, false)
   assert.ok(omitted.uncachedTokens < DEFAULT_LARGE_COLD_UNCACHED_TOKENS)
@@ -375,7 +238,7 @@ test('output ceiling does not make a short prompt large in the critical band', (
   assert.equal(q.canAccept(account, { quotaRequest: { body: turn(0), sessionId: 'sess-new' } }).ok, true)
 
   const huge = {
-    model: 'claude-opus-5-5',
+    model: 'gpt-5.4',
     max_tokens: 128000,
     messages: [{ role: 'user', content: 'word '.repeat(80000) }],
   }
@@ -389,7 +252,7 @@ test('output ceiling does not make a short prompt large in the critical band', (
 test('stale band still blocks a warm turn whose new user text is itself large', () => {
   clearCachePrefixSessions()
   const base = {
-    model: 'claude-opus-5-5',
+    model: 'gpt-5.4',
     max_tokens: 128000,
     messages: [{ role: 'user', content: 'short' }],
   }
@@ -460,12 +323,7 @@ test('admission and the panel agree near the gate (vm-10: pro, 7d 90% of a 95% l
     },
   })
   const panel = (u7) => {
-    q.ingestHeaders('vm10', {
-      'anthropic-ratelimit-unified-5h-utilization': '0.12',
-      'anthropic-ratelimit-unified-5h-status': 'allowed',
-      'anthropic-ratelimit-unified-7d-utilization': String(u7),
-      'anthropic-ratelimit-unified-7d-status': 'allowed_warning',
-    })
+    setUtil(q, 'vm10', {u5: 0.12, u7})
     const acc = q.repo.get('vm10')
     const now = Date.now()
     return evaluateAccount({

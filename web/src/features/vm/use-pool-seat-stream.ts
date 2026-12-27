@@ -48,7 +48,7 @@ const SEAT_FIELDS = [
   'inflight',
 ] as const
 
-/** 席位快照只覆盖 Claude 行（`seats_max` 非空）的实时字段；缺席即空闲。 */
+/** 席位快照只覆盖 旧记录（`seats_max` 非空）的实时字段；缺席即空闲。 */
 export function mergeSeatVm(vm: Vm, snap: PoolSeatSnapshot): Vm {
   if (vm.seats_max == null) return vm
   const live = snap.seats[vm.id]

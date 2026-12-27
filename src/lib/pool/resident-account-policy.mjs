@@ -1,11 +1,10 @@
 import { rushEnabled } from './codex-dispatch.mjs'
 import { accountHealthOf, reauthorizationProtectionUntil } from './account-health-policy.mjs'
 import { effectiveOpenAIPolicy, normalizeOpenAIQuotaPolicy } from './openai-quota-policy.mjs'
-import { parseResetMs, WINDOW_5H_MS } from './quota-window.mjs'
+import { parseResetMs } from './quota-window.mjs'
 
 const HOUR = 3_600_000
-export const ACCOUNT_PROTECTION_MS = 3 * HOUR
-const RESET_PROTECTION_THRESHOLD_PERCENT = 70
+export const ACCOUNT_PROTECTION_MS = normalizeOpenAIQuotaPolicy().login_protection_minutes * 60_000
 const clockPattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 const efforts = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
 const toMinute = (clock) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3))
@@ -16,8 +15,8 @@ function recordedLoginAt(protection) {
     (protection?.reason === 'new_login' && Number.isFinite(protection.until) ? protection.until - HOUR : 0)
 }
 
-/** At 70% usage, reserve the entire 5h window starting at the recorded reset. */
-export function protectionTransition(previous, sample, now) {
+/** Record the upstream reset timestamp, not a derived local deadline. */
+export function protectionTransition(previous, sample, now, policy) {
   if (!sample) return previous ?? null
   const observedAt = Number.isFinite(sample.observed_at) ? sample.observed_at : now
   if (observedAt < recordedLoginAt(previous)) return previous ?? null
@@ -28,15 +27,17 @@ export function protectionTransition(previous, sample, now) {
     delete remaining.previous_5h_reset_at
     return remaining
   }
+  const quota = normalizeOpenAIQuotaPolicy(policy)
+  if (!quota.reset_protection_enabled) return previous ?? null
   const clearedAt = previous?.cleared_at || 0
   if (observedAt <= clearedAt) return previous ?? null
   const armedReset = previous?.reached_5h_reset_at || 0
   const fiveHour = [sample.primary, sample.secondary].find((window) => window?.window_minutes === 300)
   const resetsAt = parseResetMs(fiveHour?.resets_at ?? fiveHour?.reset_at)
-  if (!Number.isFinite(fiveHour?.used_percent) || fiveHour.used_percent < RESET_PROTECTION_THRESHOLD_PERCENT ||
+  if (!Number.isFinite(fiveHour?.used_percent) || fiveHour.used_percent < quota.reset_threshold_percent ||
       !(resetsAt > observedAt) || resetsAt <= armedReset) return previous ?? null
   const state = { ...previous, reached_5h_reset_at: resetsAt }
-  if (armedReset > clearedAt && armedReset <= observedAt && armedReset + WINDOW_5H_MS > now)
+  if (armedReset > clearedAt && armedReset <= observedAt && armedReset + quota.reset_protection_minutes * 60_000 > now)
     state.previous_5h_reset_at = armedReset
   return state
 }
@@ -56,8 +57,8 @@ export function clearResidentProtection(protection, now = Date.now()) {
   }
 }
 
-export function applyResidentProtectionSample(vm, sample, now) {
-  const protection = protectionTransition(vm.resident_protection, sample, now)
+export function applyResidentProtectionSample(vm, sample, now, policy) {
+  const protection = protectionTransition(vm.resident_protection, sample, now, policy)
   vm.resident_protection = accountHealthOf(vm)?.status === 'degraded'
     ? clearResidentProtection(protection, now)
     : protection
@@ -73,33 +74,34 @@ export function markResidentAccountLogin(vm, now = Date.now()) {
       delete vm.codex[field]
 }
 
-export function residentProtectionUntil(vm, now = Date.now()) {
+export function residentProtectionUntil(vm, now = Date.now(), policy = null) {
+  const quota = normalizeOpenAIQuotaPolicy(policy ?? vm?.quota_policy)
   const protection = vm?.resident_protection
   const clearedAt = protection?.cleared_at || 0
   const login = recordedLoginAt(protection)
   const loginEnd = Math.max(
     reauthorizationProtectionUntil(vm),
-    login > 0 && login <= now && (protection?.login_cleared_at || 0) < login ? login + ACCOUNT_PROTECTION_MS : 0,
+    quota.login_protection_enabled && login > 0 && login <= now && (protection?.login_cleared_at || 0) < login ? login + quota.login_protection_minutes * 60_000 : 0,
   )
-  if (accountHealthOf(vm)?.status === 'degraded' || vm?.client_account?.has_5h_limit === false) return loginEnd
+  if (!quota.reset_protection_enabled || accountHealthOf(vm)?.status === 'degraded' || vm?.client_account?.has_5h_limit === false) return loginEnd
   const resets = [protection?.reached_5h_reset_at, protection?.previous_5h_reset_at]
   const latestReset = Math.max(0, ...resets.filter((at) => at > clearedAt && at <= now))
-  return Math.max(loginEnd, latestReset ? latestReset + WINDOW_5H_MS : 0)
+  return Math.max(loginEnd, latestReset ? latestReset + quota.reset_protection_minutes * 60_000 : 0)
 }
 
 export function permanentManualCooldown(vm) {
   return vm?.manual_cooldown?.reason === 'manual' && vm.manual_cooldown.until === null
 }
 
-export function residentCooldownUntil(vm, now = Date.now()) {
+export function residentCooldownUntil(vm, now = Date.now(), policy = null) {
   if (vm?.maintenance) return Infinity
   if (rushEnabled(vm)) return /429|rate_limit/.test(vm?.manual_cooldown?.reason || '') ? vm.manual_cooldown.until || 0 : 0
   if (permanentManualCooldown(vm)) return Infinity
-  return Math.max(residentProtectionUntil(vm, now), vm?.manual_cooldown?.until || 0)
+  return Math.max(residentProtectionUntil(vm, now, policy), vm?.manual_cooldown?.until || 0)
 }
 
-export function residentCooldownActive(vm, now = Date.now()) {
-  return residentCooldownUntil(vm, now) > now
+export function residentCooldownActive(vm, now = Date.now(), policy = null) {
+  return residentCooldownUntil(vm, now, policy) > now
 }
 
 /** Reserve at most one seat across multiple accounts, without discarding a small pool. */

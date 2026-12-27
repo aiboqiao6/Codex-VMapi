@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { buildUsage, buildVmList, indexBillingAccounts, lookupBilling } from '../../src/lib/admin/panel-api.mjs'
+import { buildUsage, buildVmList, indexUsageAccounts, lookupUsage } from '../../src/lib/admin/panel-api.mjs'
 
 test('billing index keeps UUID row when leftover vm-id account is empty', () => {
   const leftover = {
@@ -22,12 +22,12 @@ test('billing index keeps UUID row when leftover vm-id account is empty', () => 
     requests: 245,
     today_cost: 24.45,
   }
-  const index = indexBillingAccounts({ accounts: [real, leftover] })
+  const index = indexUsageAccounts({ accounts: [real, leftover] })
   const vm = { id: 'vm-50', account_uuid: real.account_id }
   const leftoverAcc = { account_id: 'vm-50', vm_id: 'vm-50' }
-  assert.equal(lookupBilling(index, vm), real)
-  assert.equal(lookupBilling(index, leftoverAcc), real)
-  assert.equal(lookupBilling(index, { id: 'vm-50' }), real)
+  assert.equal(lookupUsage(index, vm), real)
+  assert.equal(lookupUsage(index, leftoverAcc), real)
+  assert.equal(lookupUsage(index, { id: 'vm-50' }), real)
 })
 
 test('billing rows of an older account on a reused slot keep their own email', (t) => {
@@ -51,9 +51,9 @@ test('billing rows of an older account on a reused slot keep their own email', (
   const usage = buildUsage({
     accountQuota,
     cfg: { paths: { project: root } },
-    requestLog: { billingStats: () => billing },
+    requestLog: { accountUsageStats: () => billing },
   })
-  const emails = usage.data.billing.accounts.map((row) => row.email)
+  const emails = usage.data.usage.accounts.map((row) => row.email)
   assert.deepEqual(emails, ['old@example.com', 'new@example.com', 'three@example.com'])
 })
 
@@ -61,14 +61,14 @@ test('VM list carries lifetime tokens from the same billing row as total_cost', 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-billing-tokens-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   fs.mkdirSync(path.join(root, 'vms'), { recursive: true })
-  fs.writeFileSync(path.join(root, 'vms', 'vm-07.json'), JSON.stringify({ id: 'vm-07' }))
-  fs.writeFileSync(path.join(root, 'vms', 'vm-08.json'), JSON.stringify({ id: 'vm-08' }))
+  fs.writeFileSync(path.join(root, 'vms', 'vm-07.json'), JSON.stringify({ platform: 'openai', id: 'vm-07' }))
+  fs.writeFileSync(path.join(root, 'vms', 'vm-08.json'), JSON.stringify({ platform: 'openai', id: 'vm-08' }))
   const listed = await buildVmList({
     cfg: { paths: { project: root } },
     accountQuota: { config: {}, snapshot: () => ({ accounts: [] }) },
     routingConfig: {},
     requestLog: {
-      billingStats: () => ({
+      accountUsageStats: () => ({
         accounts: [
           {
             account_id: 'vm-07',
@@ -90,7 +90,7 @@ test('VM list carries lifetime tokens from the same billing row as total_cost', 
   assert.equal(byId['vm-07'].total_tokens, 91500)
   assert.equal(byId['vm-07'].window_5h_tokens, 40)
   assert.equal(byId['vm-07'].window_7d_tokens, 900)
-  // Claude input excludes cache; 今日 must count the cache buckets too (input + output alone was 500).
+  // 今日 must count the cache buckets too (input + output alone was 500).
   assert.equal(byId['vm-07'].today_tokens, 10000)
   assert.equal(byId['vm-08'].total_tokens, 0)
 })
@@ -99,7 +99,7 @@ test('usage rows of a deleted VM are not listed', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-usage-deleted-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   fs.mkdirSync(path.join(root, 'vms'), { recursive: true })
-  fs.writeFileSync(path.join(root, 'vms', 'vm-02.json'), JSON.stringify({ id: 'vm-02' }))
+  fs.writeFileSync(path.join(root, 'vms', 'vm-02.json'), JSON.stringify({ platform: 'openai', id: 'vm-02' }))
   const usage = buildUsage({
     accountQuota: {
       snapshot: () => ({
@@ -111,7 +111,7 @@ test('usage rows of a deleted VM are not listed', (t) => {
     },
     cfg: { paths: { project: root } },
     requestLog: {
-      billingStats: () => ({ accounts: [{ account_id: 'three-uuid', vm_id: 'vm-03', total_cost: 3 }] }),
+      accountUsageStats: () => ({ accounts: [{ account_id: 'three-uuid', vm_id: 'vm-03', total_cost: 3 }] }),
     },
   })
   assert.deepEqual(
@@ -119,7 +119,7 @@ test('usage rows of a deleted VM are not listed', (t) => {
     ['vm-02'],
   )
   assert.equal(usage.data.totals.requests, 1)
-  assert.equal(usage.data.billing.accounts[0].email, 'three@example.com')
+  assert.equal(usage.data.usage.accounts[0].email, 'three@example.com')
 })
 
 test('GPT usage row without pool email takes slot email', (t) => {
@@ -133,8 +133,8 @@ test('GPT usage row without pool email takes slot email', (t) => {
       platform: 'openai',
       family: 'codex',
       codex_kernel: true,
-      email: 'lemeryvorhees@gmail.com',
-      codex: { email: 'lemeryvorhees@gmail.com' },
+      email: 'fixture@example.com',
+      codex: { email: 'fixture@example.com' },
     }),
   )
   const usage = buildUsage({
@@ -145,12 +145,12 @@ test('GPT usage row without pool email takes slot email', (t) => {
     },
     cfg: { paths: { project: root } },
     requestLog: {
-      billingStats: () => ({
+      accountUsageStats: () => ({
         accounts: [{ account_id: 'vm-codex-01', vm_id: 'vm-codex-01', total_cost: 139.87, today_cost: 24.86 }],
       }),
     },
   })
   const row = usage.data.accounts.find((a) => a.vm_id === 'vm-codex-01')
-  assert.equal(row?.email, 'lemeryvorhees@gmail.com')
+  assert.equal(row?.email, 'fixture@example.com')
   assert.equal(row?.total_cost, 139.87)
 })

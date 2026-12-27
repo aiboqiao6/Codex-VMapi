@@ -5,6 +5,7 @@ import { prepareBrowserEnvironment, recordBrowserLogin } from '../browser/docker
 import { scheduledMinute, estimateResidentCapacity, residentMessageSchedule } from '../pool/resident-account-policy.mjs'
 import { codexAccountStatus, codexSlotAllowsModel, isCodexSlotReady, isCodexSlotParked } from '../pool/codex-slot-pool.mjs'
 import { activeHoursOf, evaluateActiveHours } from '../pool/active-hours.mjs'
+import { normalizeOpenAIQuotaPolicy } from '../pool/openai-quota-policy.mjs'
 import { queryOpenaiQuota } from '../oauth/openai-quota.mjs'
 import { accountNetworkAllowed } from '../transport/account-network-hold.mjs'
 import { readHostDeployment } from '../core/host-deployment.mjs'
@@ -55,7 +56,15 @@ export class ResidentAccountMonitor {
 
   start() {
     if (this.#timers.length) return
-    this.#schedule('sync', 60_000, () => this.sync())
+    // Re-read the interval on each tick so saved settings apply without a restart.
+    let lastSync = 0
+    this.#schedule('sync', 1000, () => {
+      const now = Date.now()
+      const interval = normalizeOpenAIQuotaPolicy(this.routing()?.codex?.quota).sync_interval_seconds * 1000
+      if (lastSync && now - lastSync < interval) return
+      lastSync = now
+      return this.sync()
+    })
     this.#schedule('messages', 10_000, () => this.sendMessages())
     this.#schedule('watchdog', 10_000, () => this.watchdog())
   }
@@ -85,7 +94,7 @@ export class ResidentAccountMonitor {
     const now = Date.now()
     const policy = this.routing()?.codex?.quota
     const eligible = visible.filter((vm) => accountNetworkAllowed(this.root, vm.id) &&
-      isCodexSlotReady(vm, now) && (rushEnabled(vm) || evaluateActiveHours(activeHoursOf(vm), now, vm.timezone).active) &&
+      isCodexSlotReady(vm, now, { quotaPolicy: policy }) && (rushEnabled(vm) || evaluateActiveHours(activeHoursOf(vm), now, vm.timezone).active) &&
       codexAccountStatus(vm, now, policy) === 'normal' && codexSlotAllowsModel(vm, model))
     const key = JSON.stringify([model, policy, eligible.map((vm) => vm.id).sort(), visible.map((vm) => [
       vm.id, vm.codex_dispatch, vm.max_concurrency, vm.max_rpm, vm.active_hours, vm.plan_type, vm.client_account?.plan,
@@ -197,7 +206,7 @@ export class ResidentAccountMonitor {
         const schedule = residentMessageSchedule(summary)
         const at = now.getTime()
         if (!schedule?.enabled || summary.status !== 'running' ||
-            !isCodexSlotReady(summary, at, { scheduledMessage: true }) ||
+            !isCodexSlotReady(summary, at, { scheduledMessage: true, quotaPolicy: this.routing()?.codex?.quota }) ||
             isCodexSlotParked(summary, at, this.routing()?.codex?.quota) ||
             !scheduledMinute(schedule, now)) return
         const vm = getVm(this.root, summary.id)

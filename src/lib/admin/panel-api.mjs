@@ -9,7 +9,6 @@ import { rushEnabled, dispatchHold, dispatchSettings, dispatchQuota } from '../p
 
 import { consoleSettings } from '../core/console-settings.mjs'
 import { systemPromptSettings } from '../core/gateway-settings.mjs'
-import { THINKING_DISPLAY_MODES } from '../protocol/thinking.mjs'
 import { readSlotProcessStatus } from '../vm/slot-process-status.mjs'
 import os from 'node:os'
 import { accountTests } from './account-test-control.mjs'
@@ -20,7 +19,6 @@ import {
   getVm,
   summarizeVm,
   getActiveVmId,
-  vmHasClaudeCredential,
   isCodexVm,
   setVmSchedulable,
 } from '../vm/vm-registry.mjs'
@@ -31,19 +29,15 @@ import {
   normalizeSessionSlots,
   normalizeSessionIdleTtlSeconds,
   resolveSessionSlots,
-  resolveSlotPersonaPreset,
 } from '../vm/slot-engine.mjs'
 import { queryOpenaiQuota, resetOpenaiQuota } from '../oauth/openai-quota.mjs'
-import { credentialModeOfVm } from '../oauth/credential-mode.mjs'
 import { makeError, ErrorType, ErrorCode } from '../core/errors.mjs'
 import { filterVmsForPanel } from './resource-owner.mjs'
-import { computeWeeklySplit, publicWeeklySplit, weeklySplitConfig } from '../pool/weekly-split.mjs'
 import { proxyBlockedReason } from '../vm/proxy-policy.mjs'
 import { socksProxyFamily, normalizeSocksHost } from '../vm/socks-address.mjs'
 import { accountTierKey, isNearLimit, normalizeTiers, resolveTierPolicy } from '../pool/quota-tiers.mjs'
 import { applyVmQuotaConfig, applyVmQuotaPolicy, vmQuotaView } from '../pool/vm-quota-override.mjs'
 import { GATE_OPEN, gatePolicyFields, gateZone, quotaGateOf } from '../pool/quota-gate.mjs'
-import { inferClaudeTier } from '../pool/claude-tier.mjs'
 import { listQuotaFromHeaders, isOfficialWindowLimited } from '../pool/quota-window.mjs'
 import { hardBlockOf } from '../pool/rate-limit-service.mjs'
 import { unitCircuit } from '../pool/unit-circuit.mjs'
@@ -59,34 +53,20 @@ import {
   resolveScheduleState,
 } from '../pool/availability.mjs'
 import { isLeftoverGrantRevokeRuntime, viewRuntimeWithoutLeftoverRevoke } from '../pool/schedule-eligibility.mjs'
-import { probeFableEntitlement } from '../oauth/crs-usage-probe.mjs'
 import { proxyHasVm } from '../vm/proxy-pool.mjs'
 import { isLocalEgressId, isLocalEgressProxy } from '../vm/egress.mjs'
 import { canRevealClusterNodes, localProxyNodeFields, nodeNameOf } from '../vm/local-proxy-nodes.mjs'
 import { collectLivePanelCredentials } from './panel-live-credentials.mjs'
-import { officialCcHome, readOfficialCcStatus, normalizeOfficialCcConfig } from '../oauth/official-cc-bootstrap.mjs'
-import { normalizeHealthProbeConfig } from './health-probe.mjs'
 import { normalizeUsageProbeConfig } from '../oauth/usage-probe-monitor.mjs'
 import { publicNotifyConfig, summarizePoolAvailability } from './notify.mjs'
 import { cacheHitStats } from './cache-metrics.mjs'
 import { shanghaiDayStartIso } from './usage-metrics.mjs'
-import {
-  AGENT_STANDING_MAX,
-  PRESET_FLAG_FIELDS,
-  OVERLAY_PRESETS,
-  PERSONA_PRESETS,
-  parsePersonaHides,
-  validatePersonaTemplate,
-} from '../identity/persona-template.mjs'
-import { PERSONA_STANDING_MAX } from '../identity/crs-persona.mjs'
-import { MESSAGES_BREAKPOINT_MODES } from '../protocol/cache-ttl.mjs'
 import { normalizeCodexRouting, normalizeInferenceWebsocket } from '../protocol/codex-route.mjs'
 import { effectiveOpenAIPolicy, normalizeOpenAIQuotaPolicy } from '../pool/openai-quota-policy.mjs'
 import { openAIAccountHold, openAIRuntimeSignals } from '../pool/openai-account-runtime.mjs'
 import { permanentManualCooldown, residentProtectionUntil } from '../pool/resident-account-policy.mjs'
 import { normalizeVmConfig, memoryMiB } from '../vm/machine-spec.mjs'
 import { runtimeKind } from '../vm/runtime-kind.mjs'
-import { telemetryUploadInterval } from '../vm/worker-telemetry.mjs'
 
 export function ok(data, meta) {
   const out = { ok: true, data }
@@ -172,10 +152,8 @@ export function publicVmBootView(vm) {
     platform: vm.platform || null,
     family: vm.family || null,
     codex_backend: vm.codex_backend || null,
-    claude_backend: vm.claude_backend || null,
     browser_environment: vm.browser_environment || null,
     inference_engine: vm.inference_engine || null,
-    persona_preset: vm.persona_preset || null,
     schedulable: vm.schedulable !== false,
     schedule_disabled_reason: vm.schedule_disabled_reason || null,
     runtime_type: vm.runtime_type || runtimeKind(vm),
@@ -311,7 +289,7 @@ export function clearVmCooldown({ cfg, accountQuota, stickyRouter = null, poolSc
     )
   }
   const acc = findAccount(accountQuota, vm)
-  const keys = [...new Set([vm.account_uuid, vm.claude?.account_uuid, acc?.account_id, vm.id].filter(Boolean))]
+  const keys = [...new Set([vm.account_uuid, acc?.account_id, vm.id].filter(Boolean))]
   const repo = accountQuota?.runtimeRepo
   let runtimeCleared = 0
   let usageFlagCleared = 0
@@ -351,7 +329,7 @@ export function clearVmCooldown({ cfg, accountQuota, stickyRouter = null, poolSc
     poolScheduler?.syncQuotaSchedule?.(live, acc)
   } catch {}
   try {
-    poolScheduler?.notifyCapacity?.(acc?.account_id || vm.claude?.account_uuid || vm.id)
+    poolScheduler?.notifyCapacity?.(acc?.account_id || vm.id)
   } catch {}
   const refreshed = getVm(cfg.paths.project, vm.id) || live
   return ok({
@@ -360,16 +338,15 @@ export function clearVmCooldown({ cfg, accountQuota, stickyRouter = null, poolSc
     refreshed: true,
     cooldown_until: null,
     cooldown_reason: null,
-    temp_unschedulable_until: refreshed.temp_unschedulable_until || refreshed.claude?.temp_unschedulable_until || null,
+    temp_unschedulable_until: refreshed.temp_unschedulable_until || null,
     temp_unschedulable_reason:
-      refreshed.temp_unschedulable_reason || refreshed.claude?.temp_unschedulable_reason || null,
+      refreshed.temp_unschedulable_reason || null,
     runtime_cleared: runtimeCleared,
     usage_flag_cleared: usageFlagCleared,
     headers_refreshed: headersRefreshed,
   })
 }
 
-/** Same key as PoolScheduler: full vm record (listVms summaries drop `claude`), slot identity first. */
 function circuitViewFor(vm, projectRoot) {
   try {
     const full = (projectRoot && vm?.id && getVm(projectRoot, vm.id)) || vm
@@ -380,7 +357,6 @@ function circuitViewFor(vm, projectRoot) {
   }
 }
 
-/** POST /vms/:id/circuit/reset — operator closes a tripped Claude unit circuit. */
 export function resetVmCircuit({ cfg, poolScheduler = null, id } = {}) {
   const vm = getVm(cfg?.paths?.project, id)
   if (!vm) {
@@ -423,156 +399,6 @@ function releaseStaleHeaderBlock(unified) {
     changed = true
   }
   return changed
-}
-
-/**
- * Persona / overlay template validation for PUT /api/panel/routing.
- * Returns a list of human-readable problems; empty means the patch is accepted.
- * Bad templates must 400 rather than silently degrade at request time.
- */
-export function validatePersonaRoutingPatch(body = {}) {
-  const compat = body?.compatibility
-  if (!compat || typeof compat !== 'object') return []
-  const problems = []
-  if (compat.persona_preset != null && String(compat.persona_preset).trim() !== '') {
-    const raw = String(compat.persona_preset).trim()
-    if (!PERSONA_PRESETS.includes(raw)) {
-      problems.push(`persona_preset 必须是 ${PERSONA_PRESETS.join(' / ')}，收到 ${raw}`)
-    }
-  }
-  if (compat.overlay_preset != null && String(compat.overlay_preset).trim() !== '') {
-    const raw = String(compat.overlay_preset).trim()
-    if (!OVERLAY_PRESETS.includes(raw)) {
-      problems.push(`overlay_preset 必须是 ${OVERLAY_PRESETS.join(' / ')}，收到 ${raw}`)
-    }
-  }
-  if (compat.persona_hides != null && compat.persona_hides !== '') {
-    if (typeof compat.persona_hides !== 'boolean' && parsePersonaHides(compat.persona_hides) == null) {
-      problems.push('persona_hides 必须是布尔')
-    }
-  }
-  if (compat.persona_standing != null && String(compat.persona_standing).length > PERSONA_STANDING_MAX) {
-    problems.push(`persona_standing 超过 ${PERSONA_STANDING_MAX} 字符`)
-  }
-  if (compat.agent_standing != null) {
-    if (typeof compat.agent_standing !== 'string') {
-      problems.push('agent_standing 必须是字符串')
-    } else if (compat.agent_standing.length > AGENT_STANDING_MAX) {
-      problems.push(`agent_standing 超过 ${AGENT_STANDING_MAX} 字符`)
-    }
-  }
-  for (const field of PRESET_FLAG_FIELDS) {
-    const map = compat[field]
-    if (map == null) continue
-    if (typeof map !== 'object' || Array.isArray(map)) {
-      problems.push(`${field} 必须是对象`)
-      continue
-    }
-    for (const [key, on] of Object.entries(map)) {
-      if (!PERSONA_PRESETS.includes(key)) {
-        problems.push(`${field}.${key} 不是已知方案（${PERSONA_PRESETS.join(' / ')}）`)
-      } else if (typeof on !== 'boolean') {
-        problems.push(`${field}.${key} 必须是布尔`)
-      }
-    }
-  }
-  const blockMap = compat.persona_block_presets
-  if (blockMap != null) {
-    if (typeof blockMap !== 'object' || Array.isArray(blockMap)) {
-      problems.push('persona_block_presets 必须是对象')
-    } else {
-      for (const [preset, selected] of Object.entries(blockMap)) {
-        if (!PERSONA_PRESETS.includes(preset)) {
-          problems.push(`persona_block_presets.${preset} 不是已知方案`)
-          continue
-        }
-        if (!selected || typeof selected !== 'object' || Array.isArray(selected)) {
-          problems.push(`persona_block_presets.${preset} 必须是对象`)
-          continue
-        }
-        for (const [id, on] of Object.entries(selected)) {
-          if (!id.trim() || id.length > 64) problems.push(`persona_block_presets.${preset}.${id} id 非法`)
-          else if (typeof on !== 'boolean') problems.push(`persona_block_presets.${preset}.${id} 必须是布尔`)
-        }
-      }
-    }
-  }
-  const extras = compat.model_env_extra
-  if (extras != null) {
-    if (typeof extras !== 'object' || Array.isArray(extras)) {
-      problems.push('model_env_extra 必须是对象')
-    } else if (Object.keys(extras).length > 64) {
-      problems.push('model_env_extra 最多 64 个模型')
-    } else {
-      for (const [id, text] of Object.entries(extras)) {
-        if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(id)) problems.push(`model_env_extra.${id} 模型 id 非法`)
-        else if (typeof text !== 'string') problems.push(`model_env_extra.${id} 必须是字符串`)
-        else if (text.length > 4000) problems.push(`model_env_extra.${id} 超过 4000 字符`)
-      }
-    }
-  }
-  if (compat.cache_ttl != null && !['5m', '1h'].includes(String(compat.cache_ttl).trim())) {
-    problems.push(`cache_ttl 必须是 5m / 1h，收到 ${compat.cache_ttl}`)
-  }
-  if (compat.claude_code_only != null && typeof compat.claude_code_only !== 'boolean') {
-    problems.push('claude_code_only 必须是布尔')
-  }
-  if (compat.official_cc_passthrough != null && typeof compat.official_cc_passthrough !== 'boolean') {
-    problems.push('official_cc_passthrough 必须是布尔')
-  }
-  if (Object.prototype.hasOwnProperty.call(compat, 'cch_enabled') && typeof compat.cch_enabled !== 'boolean') {
-    problems.push('cch_enabled 必须是布尔')
-  }
-  if (Object.prototype.hasOwnProperty.call(compat, 'auto_compact_window') && compat.auto_compact_window != null) {
-    const windowTokens = Number(compat.auto_compact_window)
-    if (!Number.isInteger(windowTokens) || windowTokens < 100_000 || windowTokens > 1_000_000) {
-      problems.push('auto_compact_window 必须是 100000–1000000 的整数')
-    }
-  }
-  if (
-    compat.thinking_display != null &&
-    compat.thinking_display !== '' &&
-    !THINKING_DISPLAY_MODES.includes(String(compat.thinking_display).trim().toLowerCase())
-  ) {
-    problems.push(`thinking_display 必须是 ${THINKING_DISPLAY_MODES.join(' / ')}，收到 ${compat.thinking_display}`)
-  }
-  if (compat.cache_breakpoints != null) {
-    const bp = compat.cache_breakpoints
-    if (typeof bp !== 'object' || Array.isArray(bp)) {
-      problems.push('cache_breakpoints 必须是对象')
-    } else {
-      for (const flag of ['enabled', 'preserve_client', 'system_tail', 'tools_tail']) {
-        if (bp[flag] != null && typeof bp[flag] !== 'boolean') {
-          problems.push(`cache_breakpoints.${flag} 必须是布尔`)
-        }
-      }
-      if (bp.messages != null && !MESSAGES_BREAKPOINT_MODES.includes(String(bp.messages).trim())) {
-        problems.push(`cache_breakpoints.messages 必须是 ${MESSAGES_BREAKPOINT_MODES.join(' / ')}，收到 ${bp.messages}`)
-      }
-    }
-  }
-  for (const [field, overlay] of [
-    ['persona_templates', false],
-    ['overlay_templates', true],
-  ]) {
-    const templates = compat[field]
-    if (templates == null) continue
-    if (typeof templates !== 'object' || Array.isArray(templates)) {
-      problems.push(`${field} 必须是对象`)
-      continue
-    }
-    const presets = overlay ? OVERLAY_PRESETS : PERSONA_PRESETS
-    for (const [key, blocks] of Object.entries(templates)) {
-      if (!presets.includes(key)) {
-        problems.push(`${field}.${key} 不是已知方案（${presets.join(' / ')}）`)
-        continue
-      }
-      for (const problem of validatePersonaTemplate(blocks, { overlay })) {
-        problems.push(`${field}.${key}：${problem}`)
-      }
-    }
-  }
-  return problems
 }
 
 export function fail(errorResult) {
@@ -711,10 +537,6 @@ export async function buildDashboard({
           cache_creation_tokens: accounts.reduce((s, a) => s + (a.cache_creation_tokens || 0), 0),
         },
       ),
-      fable_max_per_account: Number(
-        routingConfig?.concurrency?.fable_max_per_account ?? pool.fable_max_per_account ?? 4,
-      ),
-      fable_inflight: vms.reduce((n, v) => n + (Number(v.fable_inflight) || 0), 0),
     },
     proxy_pool,
     vms,
@@ -724,9 +546,6 @@ export async function buildDashboard({
       safety_ratio: routingConfig?.quota?.safety_ratio ?? 0.85,
       weekly_safety_ratio: routingConfig?.quota?.weekly_safety_ratio ?? 0.8,
       tiers: normalizeTiers(routingConfig?.tiers, routingConfig?.quota, routingConfig?.concurrency),
-      fable_max_per_account: Number(
-        routingConfig?.concurrency?.fable_max_per_account ?? pool.fable_max_per_account ?? 4,
-      ),
     },
     gateway_stats: stats,
     // historic totals straight from the request_logs table (survives restarts)
@@ -912,7 +731,6 @@ export async function buildVmDetail({
           runtime_window: runtimeWindow(accountQuota, acc.account_id),
         }
       : null,
-    official_cc: gpt ? null : readOfficialCcStatus(officialCcHome(cfg.paths.project, id)),
     kernel: gpt
       ? {
           credential_owner: 'codex',
@@ -1000,38 +818,6 @@ export async function buildOpenaiQuotaReset({ cfg, id, rotate = true, routingCon
   })
 }
 
-function applyFableProbeResult(accountQuota, accountId, found) {
-  if (found?.tier !== 'pro' && found?.tier !== 'max') return null
-  const saved = accountQuota.repo.get(accountId)
-  if (!saved || !found.fable) return found.tier
-  const prev = saved.unified?.fable || {}
-  saved.unified = saved.unified || {}
-  saved.unified.fable = {
-    ...prev,
-    ok: prev.ok === true,
-    plan_denied: prev.plan_denied === true,
-    limited: !!found.fable.limited && found.tier !== 'max',
-    banned: false,
-    status: found.fable.status || 0,
-    model: found.fable.model || prev.model || null,
-    error: found.fable.error || prev.error || null,
-    utilization: found.fable.utilization ?? prev.utilization ?? null,
-    reset: found.fable.reset_at || prev.reset || null,
-    probed_at: new Date().toISOString(),
-  }
-  accountQuota.repo.save(saved)
-  return found.tier
-}
-function fatalUsageCredentialFailure(result = {}) {
-  if (result?.ok === true || result?.usage_scope_missing) return false
-  const status = Number(result?.usage_status || result?.status || 0)
-  const text = String(result?.usage_error || result?.error || result?.fable?.error || '').toLowerCase()
-  return (
-    status === 401 ||
-    /oauth_revoked|token has been revoked|invalid_grant|oauth_invalid_grant|refresh token not found/.test(text)
-  )
-}
-
 export async function buildProbeOne({
   cfg,
   accountQuota,
@@ -1039,7 +825,6 @@ export async function buildProbeOne({
   force = false,
   usageCache = null,
   hop = true,
-  fableProbe = probeFableEntitlement,
   routingConfig = {},
 } = {}) {
   const vm = getVm(cfg.paths.project, id)
@@ -1119,8 +904,8 @@ export function buildUsage({ accountQuota, cfg, requestLog = null }) {
     return {
       account_id: a.account_id,
       vm_id: a.vm_id,
-      email: a.email || vm?.email || vm?.codex?.email || vm?.claude?.email || null,
-      credential_mode: vm && vmHasClaudeCredential(vm) ? credentialModeOfVm(vm) : null,
+      email: a.email || vm?.email || vm?.codex?.email || null,
+      credential_mode: vm && isCodexVm(vm) ? 'oauth' : null,
       ...quota,
       inflight: a.inflight,
       rpm: a.rpm || 0,
@@ -1195,19 +980,6 @@ export function buildUsage({ accountQuota, cfg, requestLog = null }) {
   })
 }
 
-function presentCompatibility(compat) {
-  const out = compat && typeof compat === 'object' && !Array.isArray(compat) ? { ...compat } : {}
-  out.cch_enabled = out.cch_enabled !== false
-  const display = String(out.thinking_display ?? '')
-    .trim()
-    .toLowerCase()
-  out.thinking_display = display === 'passthrough' ? 'passthrough' : 'summarized'
-  const windowTokens = Number(out.auto_compact_window)
-  out.auto_compact_window =
-    Number.isInteger(windowTokens) && windowTokens >= 100_000 && windowTokens <= 1_000_000 ? windowTokens : null
-  return out
-}
-
 function presentInference(inference) {
   const out = inference && typeof inference === 'object' && !Array.isArray(inference) ? { ...inference } : {}
   out.session_idle_ttl_seconds = normalizeSessionIdleTtlSeconds(out.session_idle_ttl_seconds)
@@ -1226,16 +998,12 @@ export function buildRouting({ routingConfig, stickyRouter }) {
     logging: routingConfig?.logging || {},
     pool: normalizePoolRouting(routingConfig?.pool),
     failover: routingConfig?.failover || {},
-    compatibility: presentCompatibility(routingConfig?.compatibility),
     inference: presentInference(routingConfig?.inference),
     websocket: normalizeInferenceWebsocket(routingConfig?.websocket),
     codex: normalizeCodexRouting(routingConfig?.codex),
-    official_cc: normalizeOfficialCcConfig(routingConfig?.official_cc),
-    health_probe: normalizeHealthProbeConfig(routingConfig?.health_probe),
     usage_probe: normalizeUsageProbeConfig(routingConfig?.usage_probe),
     notify: publicNotifyConfig(routingConfig?.notify),
     vm: normalizeVmConfig(routingConfig?.vm),
-    telemetry: { upload_interval_seconds: telemetryUploadInterval(routingConfig) },
     sessions: stickyRouter.stats(),
   })
 }
@@ -1325,12 +1093,6 @@ function hostStats() {
 export function quotaFromAccount(acc, quotaConfig) {
   const u = acc?.unified || {}
   const listed = listQuotaFromHeaders(u)
-  const sonnet = u.seven_day_sonnet || {}
-  const oi =
-    listed.utilization_7d_oi != null || listed.status_7d_oi || listed.reset_7d_oi
-      ? { utilization: listed.utilization_7d_oi, status: listed.status_7d_oi, reset: listed.reset_7d_oi }
-      : u['7d_oi'] || {}
-  const fable = u.fable || null
   const extra = u.extra_usage || null
   const o5 = u.official?.['5h'] || u['5h'] || {}
   const o7 = u.official?.['7d'] || u['7d'] || {}
@@ -1355,61 +1117,18 @@ export function quotaFromAccount(acc, quotaConfig) {
   const q = {
     utilization_5h: effectiveU5,
     utilization_7d: effectiveU7,
-    utilization_7d_sonnet: sonnet.utilization != null ? Number(sonnet.utilization) : null,
-    utilization_7d_oi:
-      oi.utilization != null ? Number(oi.utilization) : fable?.utilization != null ? Number(fable.utilization) : null,
     reset_5h: listed.reset_5h || o5.reset || null,
     reset_7d: listed.reset_7d || o7.reset || null,
-    reset_7d_sonnet: sonnet.reset || null,
-    reset_7d_oi: oi.reset || listed.reset_7d_oi || null,
     status_5h: effectiveStatus5,
     status_7d: effectiveStatus7,
-    status_7d_sonnet: sonnet.status || null,
-    status_7d_oi: oi.status || listed.status_7d_oi || null,
     extra_usage: extra,
-    fable: fable,
     last_probe: acc?.last_probe || u.last_probe || null,
     last_probe_check: u.last_probe_check || null,
     probe_source: u.source || acc?.last_probe?.source || null,
     account_tier: u.account_tier || null,
-    usage_has_fable: u.usage_has_fable ?? null,
   }
-  const cfg = weeklySplitConfig(quotaConfig || {})
-  const split = publicWeeklySplit(
-    computeWeeklySplit({
-      enabled: cfg.enabled,
-      fable_share: cfg.fable_share,
-      utilization_7d: q.utilization_7d,
-      utilization_7d_oi: q.utilization_7d_oi,
-      status_7d_oi: q.status_7d_oi,
-    }),
-  )
-  if (split) q.weekly_split = split
   return q
 }
-
-function fablePoolFields(acc, runtime, pool = {}, routingConfig = {}, vm = {}) {
-  const keys = [acc?.account_id, vm.account_uuid, vm.id].filter(Boolean)
-  let family = {}
-  for (const key of keys) {
-    if (pool.inflight_family?.[key]) {
-      family = pool.inflight_family[key]
-      break
-    }
-  }
-  const fableMax = Number(routingConfig?.concurrency?.fable_max_per_account ?? pool.fable_max_per_account ?? 4)
-  const states = runtime?.model_states || {}
-  const fableState = states.fable || states['claude-fable-5'] || null
-  const until = Number(fableState?.cooldown_until) || 0
-  return {
-    fable_inflight: Number(family.fable || 0) || 0,
-    fable_max: Number.isFinite(fableMax) && fableMax > 0 ? fableMax : 4,
-    fable_cooldown_until: until > Date.now() ? until : null,
-    fable_cooldown_reason: until > Date.now() ? fableState?.reason || null : null,
-  }
-}
-
-export { inferClaudeTier } from '../pool/claude-tier.mjs'
 
 export function normalizePanelExpiresAt(expiresAt, workerExpiresAt = null) {
   const best = Math.max(expiresAtToMs(expiresAt), expiresAtToMs(workerExpiresAt))
@@ -1536,7 +1255,6 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     },
     vmQuotaConfig,
   )
-  const fablePool = fablePoolFields(acc, runtime, extras.pool || {}, extras.routingConfig || {}, v)
   const scheduleLevel = resolveCredentialScheduleLevel({
     manualLevel: v.schedule_level_manual,
     unified: acc?.unified || {},
@@ -1557,20 +1275,7 @@ function enrichVm(v, accountQuota, active, extras = {}) {
   })
   const expiresAt = normalizePanelExpiresAt(v.expires_at, workerCred?.expires_at)
   const hasToken = isCodex ? !!(v.has_token || v.has_refresh) : !!(v.has_token || workerCred?.has_access)
-  const tierKey = isCodex
-    ? 'codex'
-    : inferClaudeTier(
-        {
-          has_token: hasToken,
-          account_tier: v.account_tier || q.account_tier,
-          fable: q.fable,
-          utilization_7d_oi: q.utilization_7d_oi,
-          reset_7d_oi: q.reset_7d_oi,
-          status_7d_oi: q.status_7d_oi,
-          usage_has_fable: q.usage_has_fable,
-        },
-        q,
-      ).key
+  const tierKey = 'codex'
   const inheritedPolicy = isCodex
     ? {
         max_concurrency: openAIGlobalPolicy.max_concurrency,
@@ -1590,7 +1295,6 @@ function enrichVm(v, accountQuota, active, extras = {}) {
   const safety = Number(policy.limit_5h ?? policy.safety_ratio ?? 0.85)
   const weeklySafety = Number(policy.limit_7d ?? policy.weekly_safety_ratio ?? 0.8)
   const quotaGate = quotaGateOf(policy)
-  // Codex keeps its own conversation window (vm max_sessions); Claude rows report planner seats.
   const codexSessions = isCodex
     ? accountQuota?.sessions?.snapshot?.(acc?.account_id || v.account_uuid || v.id, {
         max: openAIEffective.max_sessions,
@@ -1609,22 +1313,20 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     lastProbe: q.last_probe || null,
     probeSource: q.probe_source,
     workerLastError: workerCred?.last_error || runtime?.worker_status?.last_error || runtime?.worker_status?.error,
-    refreshError: runtime?.refresh_error || v.refresh_error || v.claude?.refresh_error,
+    refreshError: runtime?.refresh_error || v.refresh_error,
     expiresAt,
-    refreshedAt: v.refreshed_at || v.claude?.refreshed_at || null,
+    refreshedAt: v.refreshed_at || null,
     workerCredential: workerCred,
     quota: isCodex ? {} : mergedQuota,
     policy,
     hardBlock: liveHardBlock,
     cooldownUntil:
       runtime?.cooldown_until ||
-      v.claude?.temp_unschedulable_until ||
       v.temp_unschedulable_until ||
       v.cooldown_until ||
       null,
     cooldownReason:
       runtime?.cooldown_reason ||
-      v.claude?.temp_unschedulable_reason ||
       v.temp_unschedulable_reason ||
       v.cooldown_reason ||
       null,
@@ -1644,7 +1346,7 @@ function enrichVm(v, accountQuota, active, extras = {}) {
       accept: false,
       usable: false,
       reason: recoveryCooling ? 'account_protection_cooldown' : `account_${health.status}`,
-      until: recoveryCooling ? residentProtectionUntil(v, now)
+      until: recoveryCooling ? residentProtectionUntil(v, now, openAIGlobalPolicy)
         : (overloadCooling || health.status === 'degraded') && Date.parse(health.next_test_at || '') > now
           ? Date.parse(health.next_test_at) : null,
     })
@@ -1654,7 +1356,7 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     const permanent = !rushEnabled(v) && permanentManualCooldown(v)
     const manualUntil = rushEnabled(v) && !/429|rate_limit/.test(v.manual_cooldown?.reason || '') ? 0 :
       permanent ? Infinity : v.manual_cooldown?.until || 0
-    const protectionUntil = rushEnabled(v) ? 0 : residentProtectionUntil(v, now)
+    const protectionUntil = rushEnabled(v) ? 0 : residentProtectionUntil(v, now, openAIGlobalPolicy)
     const upstreamHold = v.quota_policy?.reason ? null : dispatchHold(v, openAIAccountHold(v.id, now))
     if (manualUntil > now || protectionUntil > now || upstreamHold) {
       const reason = permanent ? 'manual_cooldown'
@@ -1705,7 +1407,6 @@ function enrichVm(v, accountQuota, active, extras = {}) {
   const restrictionUntil =
     liveHardBlock?.until ||
     runtime?.cooldown_until ||
-    v.claude?.temp_unschedulable_until ||
     v.temp_unschedulable_until ||
     v.cooldown_until ||
     availability.until ||
@@ -1713,7 +1414,6 @@ function enrichVm(v, accountQuota, active, extras = {}) {
   const restrictionReason =
     liveHardBlock?.reason ||
     runtime?.cooldown_reason ||
-    v.claude?.temp_unschedulable_reason ||
     v.temp_unschedulable_reason ||
     v.cooldown_reason ||
     availability.reason ||
@@ -1736,10 +1436,8 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     machine: v.machine || null,
     browser_environment: v.browser_environment || null,
     inference_engine: v.inference_engine || null,
-    persona_preset: v.persona_preset || null,
     dataplane: v.dataplane || null,
     resolved_inference_engine: resolveInferenceEngine(v, extras.routingConfig || {}),
-    resolved_persona_preset: resolveSlotPersonaPreset(v, extras.routingConfig || {}),
     resolved_dataplane: resolveKernelDataplane(v, extras.routingConfig || {}),
     note: v.note || null,
     region: v.region || null,
@@ -1752,15 +1450,14 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     timezone: v.timezone || null,
     timezone_source: v.timezone_source || 'auto',
     locale: v.locale || null,
-    platform: isCodex ? 'openai' : v.platform || 'anthropic',
-    family: isCodex ? 'codex' : v.family || 'claude',
+    platform: 'openai',
+    family: 'codex',
     codex_kernel: !!isCodex,
     codex_backend: isCodex ? v.codex_backend || null : null,
     codex_dispatch: dispatchSettings(v),
     maintenance: v.maintenance === true,
     manual_cooldown: v.manual_cooldown || null,
     resident_protection: v.resident_protection || null,
-    claude_backend: !isCodex ? v.claude_backend || null : null,
     native_handoff_required: v.native_handoff_required === true,
     email: v.email || acc?.email || workerCred?.email || null,
     account_uuid: v.account_uuid || (acc?.account_id && acc.account_id !== v.id ? acc.account_id : null),
@@ -1769,9 +1466,8 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     expires_at: expiresAt,
     chatgpt_subscription_active_until: isCodex ? v.chatgpt_subscription_active_until || null : null,
     oauth_source: v.oauth_source || null,
-    credential_mode: v.credential_mode || v.claude?.mode || 'oauth',
-    auth_scheme: v.auth_scheme || v.claude?.auth_scheme || null,
-    can_claude_reset: isCodex ? false : v.can_claude_reset === true,
+    credential_mode: v.credential_mode || 'oauth',
+    auth_scheme: v.auth_scheme || null,
     has_refresh: !!(v.has_refresh || workerCred?.has_refresh),
     has_session_key: !!v.has_session_key,
     proxy: merged.proxy,
@@ -1801,7 +1497,7 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     quota_override: quotaOverride,
     quota_policy: isCodex ? null : vmQuotaView(policy, vmQuotaConfig),
     quota_inherited: isCodex ? null : vmQuotaView(inheritedPolicy, globalQuotaConfig),
-    openai_quota_policy: isCodex ? v.quota_policy || null : null,
+    openai_quota_policy: isCodex ? { ...v.quota_policy, ...policy, ...openAIEffective } : null,
     rpm: isCodex ? openAIRuntimeSignals(v.id).rpmCount : (acc?.rpm ?? 0),
     allowed_models: Array.isArray(v.allowed_models) ? v.allowed_models : null,
     weight: v.weight ?? 1,
@@ -1811,31 +1507,17 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     active_hours_timezone: activeHours ? activeHoursZone : null,
     // Window state on its own: availability may carry a stronger reason (cool, quota).
     active_hours_active: activeHours ? activeHoursState.active : null,
-    claude_code_version: v.claude_code_version,
     utilization_5h: u5,
     utilization_7d: u7,
-    utilization_7d_sonnet: isCodex ? null : q.utilization_7d_sonnet,
-    utilization_7d_oi: isCodex ? null : q.utilization_7d_oi,
     reset_5h: mergedQuota.reset_5h ?? q.reset_5h,
     reset_7d: mergedQuota.reset_7d ?? q.reset_7d,
-    reset_7d_sonnet: isCodex ? null : q.reset_7d_sonnet,
-    reset_7d_oi: isCodex ? null : q.reset_7d_oi,
     status_5h: mergedQuota.status_5h ?? q.status_5h,
     status_7d: mergedQuota.status_7d ?? q.status_7d,
-    status_7d_sonnet: isCodex ? null : q.status_7d_sonnet,
-    status_7d_oi: isCodex ? null : q.status_7d_oi,
     codex_usage: v.codex_usage || null,
     reset_credits: isCodex ? v.reset_credits || v.codex?.reset_credits || null : null,
     codex_credits: isCodex ? v.codex_credits || v.codex?.credits || null : null,
-    claude_reset_credits: isCodex ? null : v.claude_reset_credits || null,
     plan_type: isCodex ? v.plan_type || null : null,
-    ...(q.weekly_split ? { weekly_split: q.weekly_split } : {}),
-    fable_inflight: fablePool.fable_inflight,
-    fable_max: fablePool.fable_max,
-    fable_cooldown_until: fablePool.fable_cooldown_until,
-    fable_cooldown_reason: fablePool.fable_cooldown_reason,
     extra_usage: q.extra_usage,
-    fable: q.fable,
     last_probe: q.last_probe,
     last_probe_check: q.last_probe_check,
     probe_source: q.probe_source,
@@ -1858,7 +1540,6 @@ function enrichVm(v, accountQuota, active, extras = {}) {
         }
       : null,
     account_tier: tierKey,
-    usage_has_fable: isCodex ? null : q.usage_has_fable,
     availability,
     cred_status: credStatusFromAvailability(availability),
     cooldown_until: Number(restrictionUntil) > Date.now() ? Number(restrictionUntil) : null,
@@ -1866,9 +1547,8 @@ function enrichVm(v, accountQuota, active, extras = {}) {
     schedule_state: triad.schedule_state,
     restriction_reason: triad.restriction_reason,
     restriction_until: triad.restriction_until,
-    // Claude unit circuit (Codex has its own failover set and never trips it).
     circuit: isCodex ? null : circuitViewFor(v, extras.projectRoot),
-    refresh_error: v.refresh_error || v.claude?.refresh_error || runtime?.refresh_error || null,
+    refresh_error: v.refresh_error || runtime?.refresh_error || null,
     ...(isCodex
       ? {
           sessions: codexSessions,
@@ -1876,7 +1556,6 @@ function enrichVm(v, accountQuota, active, extras = {}) {
           session_max: codexSessions.max,
         }
       : {}),
-    // Live seat book from the seat planner (Claude only).
     seats_used: isCodex ? null : Number(seatRow?.seats_used) || 0,
     seats_max: isCodex ? null : resolveSessionSlots(v, extras.routingConfig || {}),
     seats_grace: isCodex ? null : Number(seatRow?.seats_grace) || 0,
@@ -1911,7 +1590,7 @@ function enrichVm(v, accountQuota, active, extras = {}) {
 
 export function isLeftoverVmKeyedAccount(account, vm) {
   if (!account || !vm) return false
-  const uuid = vm.account_uuid || vm.claude?.account_uuid || null
+  const uuid = vm.account_uuid || null
   if (!uuid) return false
   return account.account_id === vm.id && account.account_id !== uuid && !account.email
 }
@@ -1943,7 +1622,7 @@ export function findAccount(accountQuota, vm) {
   if (!accountQuota || typeof accountQuota.snapshot !== 'function') return null
   const snap = accountQuota.snapshot()
   const accounts = snap.accounts || []
-  const uuid = vm.account_uuid || vm.claude?.account_uuid || null
+  const uuid = vm.account_uuid || null
   if (uuid) {
     const byUuid = accounts.find((a) => a.account_id === uuid)
     if (byUuid && !isSeedAccountRow(byUuid)) return byUuid
@@ -1984,9 +1663,9 @@ function freshenRuntimeState(state, vm, repo = null) {
   if (!state) return state
   if (
     isLeftoverGrantRevokeRuntime(state, vm, {
-      has_token: vm.has_token || vm.claude?.has_access,
-      has_refresh: vm.has_refresh || vm.claude?.has_refresh,
-      refresh_error: vm.refresh_error || vm.claude?.refresh_error,
+      has_token: vm.has_token,
+      has_refresh: vm.has_refresh,
+      refresh_error: vm.refresh_error,
       schedule_disabled_reason: vm.schedule_disabled_reason,
     })
   ) {
@@ -1994,9 +1673,9 @@ function freshenRuntimeState(state, vm, repo = null) {
       repo?.clearGrantRevokeCooldown?.(state.account_id, { vmId: vm.id })
     } catch {}
     state = viewRuntimeWithoutLeftoverRevoke(state, vm, {
-      has_token: vm.has_token || vm.claude?.has_access,
-      has_refresh: vm.has_refresh || vm.claude?.has_refresh,
-      refresh_error: vm.refresh_error || vm.claude?.refresh_error,
+      has_token: vm.has_token,
+      has_refresh: vm.has_refresh,
+      refresh_error: vm.refresh_error,
       schedule_disabled_reason: vm.schedule_disabled_reason,
     })
   }
@@ -2161,7 +1840,6 @@ function accountWindowsForUsage(accountQuota, vms = []) {
   return windows
 }
 
-// Codex resets live on the slot's codex_usage view, not the Claude-shaped account quota.
 function usageWindowOf(accountId, vmId, vm, q) {
   const codex = isCodexVm(vm)
   const codexQuota = codex ? vm.codex_usage?.quota || {} : {}
@@ -2170,7 +1848,6 @@ function usageWindowOf(accountId, vmId, vm, q) {
     vm_id: vmId,
     reset_5h: (codex ? codexQuota.reset_5h : q.reset_5h) || vm.reset_5h || null,
     reset_7d: (codex ? codexQuota.reset_7d : q.reset_7d) || vm.reset_7d || null,
-    reset_7d_oi: codex ? null : q.reset_7d_oi || vm.reset_7d_oi || null,
   }
 }
 
@@ -2288,7 +1965,7 @@ function buildAccountUsage(cost, billing, { vmId, accountId, requestLog } = {}) 
     usageStats = null
   }
   return {
-    source: billing?.source || 'anthropic-official',
+    source: billing?.source || 'openai',
     today_start: billing?.today_start || null,
     window_5h_start: billing?.window_5h_start || null,
     window_7d_start: billing?.window_7d_start || null,

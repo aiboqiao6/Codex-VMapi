@@ -17,7 +17,6 @@
     "test:node": "npm run test:unit",
     "test:go": "cd worker && go test -race ./...",
     "test:all": "npm run test:unit && npm run test:go",
-    "build:worker": "mkdir -p bin && cd worker && CGO_ENABLED=0 go build -trimpath -o ../bin/kin-worker ./cmd/kin-worker",
     "build:egress": "mkdir -p bin && cd worker && CGO_ENABLED=0 go build -trimpath -o ../bin/kin-egress ./cmd/kin-egress",
     "build:gate": "mkdir -p bin && cd worker && CGO_ENABLED=0 go build -trimpath -o ../bin/kin-slot-gate ./cmd/kin-slot-gate",
     "build:web": "npm --prefix web run build",

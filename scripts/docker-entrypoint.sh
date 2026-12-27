@@ -37,7 +37,6 @@ ensure_bin() {
 ensure_bin kin-kernel
 ensure_bin kin-egress
 ensure_bin kin-slot-gate
-ensure_bin kin-worker
 ensure_bin kin-api-kernel
 ensure_bin kin-codex-kernel
 ensure_bin kin-oauth-auth
@@ -61,7 +60,7 @@ if [ -d /opt/vm2api/image-wrap-cli ]; then
     WRAP_CHANGED=1
   fi
   # cli-node 也随镜像覆盖：只在缺失时复制会让升级用户一直留着旧 ELF（#120 baseline 换不进去）。
-  for name in kin-kernel.bin kin-kernel cli-node cc-node; do
+  for name in kin-kernel.bin kin-kernel cli-node; do
     src="/opt/vm2api/image-wrap-cli/$name"
     dest="$ROOT/share/wrap-cli/$name"
     if [ -f "$src" ]; then
@@ -74,18 +73,6 @@ if [ -d /opt/vm2api/image-wrap-cli ]; then
     fi
   done
 fi
-# The crag kernel no longer comes from a repo checkout; refresh it from the image like the wrap ELFs.
-if [ -f /opt/vm2api/image-crag/kin-kernel ]; then
-  mkdir -p "$ROOT/share/crag"
-  dest="$ROOT/share/crag/kin-kernel"
-  if [ ! -f "$dest" ] || ! cmp -s /opt/vm2api/image-crag/kin-kernel "$dest"; then
-    cp /opt/vm2api/image-crag/kin-kernel "$dest.new"
-    chmod 755 "$dest.new"
-    mv -f "$dest.new" "$dest"
-    WRAP_CHANGED=1
-  fi
-fi
-
 if [ ! -S /var/run/docker.sock ]; then
   echo "vm2api: /var/run/docker.sock not mounted; slot create/start will fail." >&2
 elif [ -f /opt/vm2api/docker/kin-os/build.mjs ]; then

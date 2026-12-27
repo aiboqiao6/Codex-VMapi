@@ -6,14 +6,12 @@
  * block switches and weekly split). Concurrency / RPM keep their own pins
  * (`policy.maxConcurrency` / `policy.maxRpm`).
  */
-import { weeklySplitConfig } from './weekly-split.mjs'
 
 const FIELDS = {
   limit_5h: { kind: 'ratio' },
   limit_7d: { kind: 'ratio' },
   block_on_5h: { kind: 'bool' },
   block_on_7d: { kind: 'bool' },
-  weekly_split: { kind: 'bool' },
 }
 
 export const VM_QUOTA_FIELDS = Object.keys(FIELDS)
@@ -84,12 +82,6 @@ export function applyVmQuotaConfig(quota, override) {
   const next = { ...base }
   if (override.block_on_5h != null) next.block_on_5h = override.block_on_5h
   if (override.block_on_7d != null) next.block_on_7d = override.block_on_7d
-  if (override.weekly_split != null) {
-    next.weekly_split = {
-      ...(base.weekly_split && typeof base.weekly_split === 'object' ? base.weekly_split : {}),
-      enabled: override.weekly_split,
-    }
-  }
   return next
 }
 
@@ -100,6 +92,5 @@ export function vmQuotaView(policy, quota) {
     limit_7d: Number(policy?.limit_7d ?? policy?.weekly_safety_ratio ?? 0.8),
     block_on_5h: quota?.block_on_5h !== false,
     block_on_7d: quota?.block_on_7d !== false,
-    weekly_split: weeklySplitConfig(quota || {}).enabled,
   }
 }

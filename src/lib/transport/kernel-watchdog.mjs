@@ -18,7 +18,6 @@ import {
 import {
   ensureRustKernel,
   readExistingKernelConfig,
-  dataplaneUsesCcNode,
   WRAP_SLOT_MAX,
   slotContainerName,
 } from './rust-kernel-supervisor.mjs'
@@ -253,8 +252,6 @@ export function createKernelWatchdog({
     }
     const current = await health(exec, { timeoutMs: vmNodeId(vm) ? NODE_SLOT_HEALTH_TIMEOUT_MS : 800 })
     if (held.has(vm.id)) return
-    // cc-node is the crag worker. Restarting a live kernel SIGKILLs it.
-    if (dataplaneUsesCcNode(exec) && rustKernelProcessUp(current)) return
     if (!rustKernelNeedsRestart(current)) {
       // Healthy again after a fault means someone fixed it: start a fresh budget.
       // Plain recovery keeps past attempts so a crash loop stays bounded by the window.

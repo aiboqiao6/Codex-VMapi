@@ -1,6 +1,5 @@
 /**
  * Inbound platform from model id. Unknown models fail closed.
- * GPT = /^gpt/i minus SKIP_GPT. Claude = claude-* family. Not URL, not pin.
  */
 import { SKIP_GPT, isGptSeriesId } from './gpt-ids.mjs'
 export function detectInboundPlatform(model) {
@@ -14,8 +13,6 @@ export function detectInboundPlatform(model) {
   }
   const id = raw.split('/').filter(Boolean).pop() || raw
   const lower = id.toLowerCase()
-  if (/^claude-(?:opus|sonnet|haiku|fable|3)[a-z0-9.-]*$/.test(lower) || /^(?:opus|sonnet|haiku|fable)$/.test(lower))
-    return { ok: true, platform: 'anthropic', model: id }
   if (SKIP_GPT.test(lower)) {
     return {
       ok: false,

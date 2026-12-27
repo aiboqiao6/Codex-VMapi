@@ -34,7 +34,7 @@ export function resolveStreamIdleTimeoutMs(routing, cfg) {
 }
 
 /**
- * How long a Claude stream may sit in the queue before the first downstream
+ * How long a Codex stream may sit in the queue before the first downstream
  * byte. Cloudflare returns 524 when the origin writes nothing for ~100s.
  * The default is under that window and after one seat wait (fallback 30s,
  * sticky 45s), so a short miss can still answer HTTP 429/529. Values above
@@ -160,7 +160,6 @@ function snapshotVm(vm, project) {
       expires_at: null,
       refresh_error: null,
       max_concurrency: 2,
-      claude_code_version: 'unknown',
       timezone: 'UTC',
       locale: 'en_US.UTF-8',
       kernel: null,
@@ -171,16 +170,15 @@ function snapshotVm(vm, project) {
   return {
     id: vm.id,
     name: vm.name,
-    email: vm.claude?.email,
-    account_uuid: vm.claude?.account_uuid || vm.id,
-    org_uuid: vm.claude?.org_uuid || null,
-    has_access: !!(vm.claude?.has_access || vm.claude?.access_token),
+    email: vm.codex?.email,
+    account_uuid: vm.id,
+    org_uuid: vm.codex?.chatgpt_account_id || null,
+    has_access: !!(vm.codex?.has_access || vm.codex?.access_token),
     proxy: vm.proxy || null,
-    has_refresh: !!(vm.claude?.has_refresh || vm.claude?.refresh_token),
-    expires_at: vm.claude?.expires_at,
-    refresh_error: vm.claude?.refresh_error || null,
+    has_refresh: !!(vm.codex?.has_refresh || vm.codex?.refresh_token),
+    expires_at: vm.codex?.expires_at,
+    refresh_error: vm.codex?.refresh_error || null,
     max_concurrency: vm.policy?.maxConcurrency || 2,
-    claude_code_version: vm.claude_code_version || 'unknown',
     timezone: vm.timezone || 'UTC',
     locale: vm.locale || 'en_US.UTF-8',
     kernel: vm.kernel || null,
@@ -214,7 +212,7 @@ export function loadConfig() {
     // rewrite pipeline — DEFAULT OFF (passthrough preferred)
     rewrite: {
       enabled: process.env.KIN_REWRITE === '1' || process.env.KIN_REWRITE === 'true',
-      model_map: false, // aliases disabled — official Claude names only
+      model_map: false, // aliases disabled — GPT models only
     },
     intercept: {
       // empty rules = no-op; rules can be loaded from config/intercept-rules.json
@@ -268,10 +266,6 @@ export function reloadActiveVm(cfg) {
 export function saveVmPatch(vmPath, patch) {
   const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
   Object.assign(vm, patch)
-  if (patch.claude_code_version) {
-    vm.claude_code_version = patch.claude_code_version
-    vm.claude_code_updated_at = new Date().toISOString()
-  }
   atomicWriteJson(vmPath, vm, { mode: 0o600 })
   return vm
 }

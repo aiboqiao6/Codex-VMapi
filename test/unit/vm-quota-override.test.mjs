@@ -21,15 +21,12 @@ function quota() {
 }
 
 function setUtil(q, accountId, u5, u7 = 0.1) {
-  q.ingestHeaders(
-    accountId,
-    {
-      'anthropic-ratelimit-unified-5h-utilization': String(u5),
-      'anthropic-ratelimit-unified-7d-utilization': String(u7),
-      'anthropic-ratelimit-unified-5h-reset': new Date(Date.now() + 3600_000).toISOString(),
-    },
-    {},
-  )
+  const acc = q.ensure({ account_id: accountId })
+  acc.unified.headers = {
+    '5h': { utilization: u5, reset: new Date(Date.now() + 3600_000).toISOString() },
+    '7d': { utilization: u7 },
+  }
+  q.repo.save(acc)
 }
 
 test('VM 5h threshold override only moves that VM gate', () => {

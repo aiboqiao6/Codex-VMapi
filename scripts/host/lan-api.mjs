@@ -12,9 +12,6 @@ const writeRoutes = new Set([
   '/v1/chat/completions',
   '/v1/completions',
   '/v1/responses',
-  '/v1/messages',
-  '/v1/messages/count_tokens',
-  '/v1/alpha/search',
   '/v1/images/generations',
   '/v1/images/edits',
 ])

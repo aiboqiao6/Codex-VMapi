@@ -267,6 +267,6 @@ function groupOf(value: string | undefined): KeyGroupType {
 
 function vmsInGroup(vms: Vm[], group: KeyGroupType): Vm[] {
   if (group === 'openai') return vms.filter((vm) => isCodexVm(vm))
-  if (group === 'anthropic') return vms.filter((vm) => !isCodexVm(vm))
+  if (group === 'anthropic') return []
   return []
 }

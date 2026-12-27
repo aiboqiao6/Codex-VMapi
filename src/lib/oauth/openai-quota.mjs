@@ -4,6 +4,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { normalizeOpenAIQuotaPolicy } from '../pool/openai-quota-policy.mjs'
 import { parseResetMs } from '../pool/quota-window.mjs'
 import { isValidVmId } from '../vm/vm-file.mjs'
 import { observeAccountFailure } from '../admin/account-health-monitor.mjs'
@@ -265,7 +266,7 @@ export function persistNativeQuotaResult(projectRoot, vmId, result, policy, { fu
       extra.codex_5h_used_percent > prior?.codex_5h_used_percent)) {
     const saved = persistCodexQuotaSnapshot(projectRoot, vmId, {
       extra, credits, resetCredits: result.reset_credits == null ? undefined : resetCredits,
-      planType: snapshot.plan_type,
+      planType: snapshot.plan_type, policy,
       sample: accountQuota ? { ...snapshot, observed_at: observedAt, has_5h_limit: has5hLimit } : null,
     })
     if (!saved) return null
@@ -299,12 +300,13 @@ function nativeQuota(projectRoot, vmId, policy, result, source) {
 }
 
 const quotaReads = new Map()
-export const QUOTA_REFRESH_INTERVAL_MS = 60_000
+const cacheMs = policy => normalizeOpenAIQuotaPolicy(policy).quota_cache_seconds * 1000
+export const QUOTA_REFRESH_INTERVAL_MS = cacheMs()
 
-export function nativeQuotaFresh(vm, now = Date.now()) {
+export function nativeQuotaFresh(vm, now = Date.now(), policy = null) {
   const observed = vm?.client_account?.quota_observed_at
   if (!Number.isFinite(observed) || observed < (vm.resident_protection?.login_at || 0) ||
-      now < observed || now - observed >= QUOTA_REFRESH_INTERVAL_MS) return false
+      now < observed || now - observed >= cacheMs(policy)) return false
   const extra = vm.codex?.extra
   const key = vm.client_account.has_5h_limit === false ? '7d' : '5h'
   const used = extra?.['codex_' + key + '_used_percent']
@@ -335,7 +337,7 @@ export async function queryOpenaiQuota({
       const local = readNativeAccountSnapshot(projectRoot, vmId)
       const observed = nativeQuotaWindow(local)?.observed_at ?? local?.observed_at
       const age = Date.now() - observed
-      if (!allowFetch || (nativeQuotaWindow(local) && age >= 0 && age < QUOTA_REFRESH_INTERVAL_MS &&
+      if (!allowFetch || (nativeQuotaWindow(local) && age >= 0 && age < cacheMs(policy) &&
           observed >= Math.max(vm.resident_protection?.login_at || 0, vm.client_account?.quota_observed_at || 0))) {
         const cachedResult = nativeQuota(projectRoot, vmId, policy, local, 'official_codex_client_snapshot')
         if (cachedResult.ok || !allowFetch) return cachedResult

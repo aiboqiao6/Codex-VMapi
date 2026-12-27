@@ -13,7 +13,7 @@ type Props = {
   live: boolean
   pol: ModelPolicy
   open: boolean
-  platform: 'openai' | 'anthropic'
+  platform: 'openai'
   onToggleOpen: () => void
   onToggleEnabled: (on: boolean) => void
   onModel: (fn: (rec: Omit<ModelEntry, 'id'>) => void) => void

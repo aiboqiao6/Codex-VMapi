@@ -1,8 +1,4 @@
-/**
- * User protocol: POST /v1/messages/count_tokens and GET /v1/usage.
- * Peek only — never bind/unbind sticky or bill tokens_in.
- */
-import { makeError, mapUpstreamError, rewritePoolErrorForClient, ErrorType, ErrorCode } from '../core/errors.mjs'
+import { makeError, rewritePoolErrorForClient, ErrorType, ErrorCode } from '../core/errors.mjs'
 import { publicUsageWindow } from '../pool/quota-window.mjs'
 import { ownerScopeFromRequest, vmMatchesOwnerScope } from '../admin/resource-owner.mjs'
 import { keyAllowsVm, keyScopeFromRequest, vmPoolDenial } from '../admin/key-scope.mjs'
@@ -10,7 +6,6 @@ import { getVm, listVms } from '../vm/vm-registry.mjs'
 import { isCodexVm } from '../vm/vm-kind.mjs'
 import { summarizeCodexSlot } from '../vm/codex-slot.mjs'
 import { pickCodexSlots } from '../pool/codex-slot-pool.mjs'
-export * from './claude-user-protocol.mjs'
 
 export function buildUsageView(listed = {}, source = 'extra') {
   return {
@@ -33,7 +28,6 @@ export function buildUsageView(listed = {}, source = 'extra') {
   }
 }
 
-/** Same client contract as Messages: Fable gate 429, capacity 529 / pool-wide limit 429 with Retry-After, else 503. */
 function sendPoolFail(res, json, peeked) {
   const code = peeked?.code || 'no_eligible_accounts'
   if (code === ErrorCode.KEY_GROUP_MISMATCH) {
@@ -54,10 +48,6 @@ function sendPoolFail(res, json, peeked) {
     })
     return json(res, 403, err.body)
   }
-  if (code === ErrorCode.FABLE_REQUIRES_MAX) {
-    const mapped = mapUpstreamError(429, { error: { code } })
-    return json(res, mapped.status, mapped.body)
-  }
   const mapped = rewritePoolErrorForClient(makeError({ type: ErrorType.OVERLOADED, code, message: code, status: 503 }))
   const retryMs = Number(peeked?.retry_after_ms)
   if (mapped.retryAfterSec || retryMs > 0) {
@@ -68,9 +58,6 @@ function sendPoolFail(res, json, peeked) {
 }
 
 const USAGE_PLATFORMS = {
-  claude: 'anthropic',
-  anthropic: 'anthropic',
-  cc: 'anthropic',
   openai: 'openai',
   codex: 'openai',
   gpt: 'openai',
@@ -102,7 +89,6 @@ function codexUsageVm(projectRoot, scope) {
   return id ? getVm(projectRoot, id) : null
 }
 
-/** The account the scheduler would pick next. Claude first, then Codex; `platform` narrows to one. */
 export async function handleUserUsage(req, res, deps) {
   const json = (...args) => deps.json(...args)
   if (!deps.requireAuth(req, res)) return
@@ -120,7 +106,7 @@ export async function handleUserUsage(req, res, deps) {
   const keyScope = keyScopeFromRequest(req)
   const poolDenial = vmPoolDenial(keyScope)
   if (poolDenial) return sendPoolFail(res, json, { code: ErrorCode.VM_POOL_UNAVAILABLE, message: poolDenial.message })
-  if (wanted.platform && keyScope.group_type !== 'all' && keyScope.group_type !== wanted.platform) {
+  if (!['all', 'openai'].includes(keyScope.group_type)) {
     return sendPoolFail(res, json, { code: ErrorCode.KEY_GROUP_MISMATCH, group_type: keyScope.group_type })
   }
   const poolScheduler = typeof deps.getPoolScheduler === 'function' ? deps.getPoolScheduler() : deps.poolScheduler

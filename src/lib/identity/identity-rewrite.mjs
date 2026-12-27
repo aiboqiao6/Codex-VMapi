@@ -21,7 +21,6 @@
  * not the pool key.
  */
 import crypto from 'node:crypto'
-import { formatMetadataUserId } from './vm-identity.mjs'
 import { isShortProbeRequest } from '../pool/sticky-router.mjs'
 
 export const IDENTITY_REPLACE = Object.freeze([
@@ -36,7 +35,6 @@ export const IDENTITY_REPLACE = Object.freeze([
 export const CALLER_SESSION_HEADER_KEYS = Object.freeze([
   'x-session-id',
   'x-conversation-id',
-  'x-claude-code-session-id',
   'session-id',
   'thread-id',
 ])
@@ -223,7 +221,6 @@ export function resolveInboundIdentity({ inbound = {}, body = {}, headers = {} }
     if (sessionId && deviceId) break
   }
   // A sub-agent hop keeps the main session_id; it is its own session.
-  sessionId = agentSessionId(sessionId, claudeCodeAgentId(headers))
   if (deviceId) return { sessionId, deviceId, source: 'metadata' }
 
   const explicitDevice =
@@ -295,15 +292,6 @@ export function resolveSeatIdentity({ inbound = {}, body = {}, headers = {}, cli
 }
 
 /**
- * Claude Code (>= 2.1.139) sends the main session_id on every hop and marks
- * sub-agent hops with x-claude-code-agent-id (nested agents add
- * x-claude-code-parent-agent-id). Main-thread hops carry neither.
- */
-export function claudeCodeAgentId(headers = {}) {
-  return headerValue(headers, 'x-claude-code-agent-id').trim()
-}
-
-/**
  * One CLI session per sub-agent, stable for the agent's lifetime. Without an
  * agent id the root session is the session. UUID-shaped because official
  * passthrough sends it upstream as metadata.user_id.session_id.
@@ -315,16 +303,6 @@ export function agentSessionId(rootSessionId, agentId) {
   return uuidFromSeed(`${AGENT_SESSION_SEED}${root}#${agent}`)
 }
 
-/** Main session a Claude Code sub-agent hop belongs to; '' on main-thread hops. */
-export function claudeCodeAgentRootSession({ inbound = {}, body = {}, headers = {} } = {}) {
-  if (!claudeCodeAgentId(headers)) return ''
-  return rootCallerSession({ inbound, body, headers })
-}
-
-/**
- * Caller session, in official order: metadata.user_id → sticky headers → body keys.
- * A Claude Code sub-agent hop gets its own session under that root.
- */
 export function extractCallerSession({ inbound = {}, body = {}, headers = {} } = {}) {
   const root = rootCallerSession({ inbound, body, headers })
   // Codex children reuse the root session and prompt cache key. Separate
@@ -334,7 +312,7 @@ export function extractCallerSession({ inbound = {}, body = {}, headers = {} } =
     if (/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(thread))
       return agentSessionId(root, 'codex:' + thread)
   }
-  return agentSessionId(root, claudeCodeAgentId(headers))
+  return root
 }
 
 function rootCallerSession({ inbound, body, headers }) {
@@ -425,55 +403,4 @@ export function resolveOutboundSessionId(callerSession, opts = {}) {
     return rebuildOutboundSession({ identity, epoch: opts.epoch ?? 'pending' })
   }
   return crypto.randomUUID()
-}
-
-/**
- * Slot device + credential account + resolved outbound session.
- */
-export function applyCrsIdentityReplace(body, identity, inbound = {}, reqHeaders = {}, opts = {}) {
-  const out = { ...(body || {}) }
-  delete out.settings
-  delete out.claude_settings
-  delete out.env
-  delete out.user
-  delete out.user_id
-
-  const raw = inbound?.metadata?.user_id || body?.metadata?.user_id
-  const parsed = parseUserId(raw) || {}
-  const deviceId = identity.deviceId || identity.machineId || ''
-  const accountUuid = identity.accountUuid || parsed.account_uuid || ''
-  const officialClient = opts.officialClient === true
-  const sessionId =
-    String(opts.sessionId || '').trim() ||
-    resolveOutboundSessionId(extractCallerSession({ inbound, body, headers: reqHeaders }), {
-      officialClient,
-      mode: opts.mode,
-      routing: opts.routing,
-      accountId: opts.accountId || identity?.accountId || identity?.vmId || '',
-      boundSessionId: opts.boundSessionId,
-      boundAccountId: opts.boundAccountId,
-      boundVmId: opts.boundVmId,
-      vmId: opts.vmId || identity?.vmId || '',
-      epoch: opts.epoch,
-      clientDiscriminator: opts.clientDiscriminator,
-      clientIp: opts.clientIp,
-      userAgent: opts.userAgent || headerValue(reqHeaders, 'user-agent'),
-      apiKeyId: opts.apiKeyId,
-      firstUserIdentity: opts.firstUserIdentity,
-    })
-
-  const md = {}
-  if (out.metadata && typeof out.metadata === 'object') {
-    for (const [k, v] of Object.entries(out.metadata)) {
-      if (/user|machine|device|host|tz|timezone|locale|setting|session_source|email/i.test(k)) continue
-      md[k] = v
-    }
-  }
-  md.user_id = formatMetadataUserId({
-    deviceId,
-    accountUuid,
-    sessionId,
-  })
-  out.metadata = md
-  return out
 }

@@ -1,6 +1,6 @@
-import { dispatchBody, dispatchQuota, rushEnabled } from '../pool/codex-dispatch.mjs'
+import { dispatchBody, rushEnabled } from '../pool/codex-dispatch.mjs'
 /**
- * Codex hop from handle-protocol. Claude convert/pool/CRS never runs here.
+ * Codex hop from handle-protocol.
  */
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -17,16 +17,13 @@ import { isValidVmId } from '../vm/vm-file.mjs'
 import { isCodexProtocolAllowed, isCodexVm, normalizeCodexRouting } from './codex-route.mjs'
 import { keyAllowsVm, keyScopeFromRequest, vmPoolDenial } from '../admin/key-scope.mjs'
 import { ownerScopeFromRequest, vmMatchesOwnerScope } from '../admin/resource-owner.mjs'
-import { normalizeOpenAIQuotaPolicy } from '../pool/openai-quota-policy.mjs'
+import { nearFiveHourLimit, normalizeOpenAIQuotaPolicy } from '../pool/openai-quota-policy.mjs'
 import { restrictCodexClient } from './codex-restriction.mjs'
 import { prepareAstraMedia } from './astra-media.mjs'
 import {
   responsesSseToChatChunk,
-  responsesSseToAnthropicEvents,
-  createAnthropicSseState,
   createResponsesSseEventNamer,
   assembleCodexBodyFromSse,
-  codexBodyToAnthropicMessage,
   isToolArgumentsError,
   toCodexResponses,
 } from './codex-convert.mjs'
@@ -34,9 +31,8 @@ import {
   extraFromCodexHeaders,
   codexCreditsFromHeaders,
   codexQuotaPark,
-  CODEX_DEFAULT_PARK_MS,
 } from './codex-usage.mjs'
-import { extractOpenaiUsage, openaiAnthropicUsageFromExtract, disjointOpenaiUsage } from './openai-usage.mjs'
+import { extractOpenaiUsage, disjointUsageFromExtract, disjointOpenaiUsage } from './openai-usage.mjs'
 import { streamCodexKernel } from '../transport/codex-kernel-client.mjs'
 import {
   codexKernelRequestOptions,
@@ -239,7 +235,7 @@ export function pickCodexCandidates(
   const scope = keyScopeFromRequest(req)
   const poolDenial = vmPoolDenial(scope)
   if (poolDenial) return { error: 'vm_pool_unavailable', message: poolDenial.message, ids: [], candidates: [] }
-  if (scope.group_type === 'anthropic') return { error: 'key_group_mismatch', ids: [], candidates: [] }
+  if (!['all', 'openai'].includes(scope.group_type)) return { error: 'key_group_mismatch', ids: [], candidates: [] }
   if (pin) {
     let vm = getVm(projectRoot, pin)
     if (!vm || !isCodexVm(vm)) return { error: 'platform_mismatch', pin, ids: [] }
@@ -253,7 +249,7 @@ export function pickCodexCandidates(
     if (req.apiKeyKind === 'master' && req.headers?.['x-kin-scheduled-message'] === '1') {
       const summary = summarizeVm(vm, projectRoot, routing)
       const now = Date.now()
-      if (!residentMessageSchedule(summary)?.enabled || !isCodexSlotReady(summary, now, { scheduledMessage: true }))
+      if (!residentMessageSchedule(summary)?.enabled || !isCodexSlotReady(summary, now, { scheduledMessage: true, quotaPolicy: routingPolicy }))
         return { error: 'no_codex_vm', pin, ids: [] }
       if (isCodexSlotParked(summary, now, routingPolicy))
         return { error: 'quota_exhausted', pin, ids: [] }
@@ -327,6 +323,16 @@ export function pickCodexCandidates(
   return { ...ordered, sessionKey, stickyKeys, toolRoute, bound, moveReason, rebuildToolHistory: replayable }
 }
 
+// Both the persisted quota block and the in-memory hold must honor Retry-After.
+function rateLimitUntil(headers, now, policy, extra) {
+  const fallbackMs = normalizeOpenAIQuotaPolicy(policy).rate_limit_seconds * 1000
+  const park = codexQuotaPark(extra || {}, now, { fallbackMs })
+  const retry = String(headers?.['retry-after'] ?? headers?.['Retry-After'] ?? '').trim()
+  const until = /^\d+(?:\.\d+)?$/.test(retry) ? now + Number(retry) * 1000 : Date.parse(retry)
+  const validRetry = until > now && until <= now + 604800_000
+  return Math.max(park.until || 0, now + fallbackMs, validRetry ? until : 0)
+}
+
 function ingestCodexHop(projectRoot, vmId, result, now = Date.now(), policy = null) {
   const headers = result?.headers || {}
   const extra = extraFromCodexHeaders(headers, now)
@@ -336,11 +342,7 @@ function ingestCodexHop(projectRoot, vmId, result, now = Date.now(), policy = nu
     (Number(result?.status) === 429 && result?.body?.error?.code !== 'native_busy') ||
     (isCodexFailoverError(result) && /usage_limit_reached/.test(String(result?.body?.error?.code || '')))
   ) {
-    const park = extra ? codexQuotaPark(extra, now) : { limited: true, until: now + CODEX_DEFAULT_PARK_MS }
-    const retrySeconds = Number(headers['retry-after'])
-    const retryUntil = Number.isFinite(retrySeconds) && retrySeconds > 0 && retrySeconds <= 604800
-      ? now + retrySeconds * 1000 : 0
-    limitedUntil = Math.max(park.until || now + CODEX_DEFAULT_PARK_MS, retryUntil)
+    limitedUntil = rateLimitUntil(headers, now, policy, extra)
     quotaExceeded = String(result?.body?.error?.code || result?.error_code || '') === 'usage_limit_reached'
   }
   if (!extra && !limitedUntil && !codexCreditsFromHeaders(headers, now)) return null
@@ -374,7 +376,7 @@ export function isRetryableCodexTransport(result) {
  * request from spending another turn on the same dead 401 / rate-limited
  * account. Committed streams and request-shaped errors are never parked.
  */
-export function codexFailureHold(result, now = Date.now()) {
+export function codexFailureHold(result, now = Date.now(), policy = null) {
   if (!result || result.ok === true || result.committed === true) return null
   const status = Number(result.status) || 0
   const code = String(result.body?.error?.code || result.error_code || '')
@@ -389,7 +391,10 @@ export function codexFailureHold(result, now = Date.now()) {
     return null
   if (status === 401) return { until: now + 5 * 60_000, reason: 'oauth_401' }
   if (status === 403) return { until: now + 5 * 60_000, reason: 'permission_denied' }
-  if (status === 429) return { until: now + 60_000, reason: 'rate_limited' }
+  if (status === 429) {
+    const headers = result.headers || {}
+    return { until: rateLimitUntil(headers, now, policy, extraFromCodexHeaders(headers, now)), reason: 'rate_limited' }
+  }
   if (status === 408 || status >= 500) return { until: now + 30_000, reason: 'upstream_5xx' }
   if (result.transportError === true || status === 0) return { until: now + 30_000, reason: 'transport_error' }
   return null
@@ -464,7 +469,7 @@ const WAIT_TIMEOUT_MIN_MS = 1000
 const WAIT_TIMEOUT_MAX_MS = 120000
 const DEFAULT_WAIT_TIMEOUT_MS = 30000
 
-/** Same knob and clamp as the Claude pool's fallback wait. */
+/** Clamp the fallback wait. */
 function codexWaitTimeoutMs(routing) {
   const n = Number(routing?.pool?.fallback_wait_timeout_ms)
   if (!Number.isFinite(n)) return DEFAULT_WAIT_TIMEOUT_MS
@@ -591,8 +596,8 @@ async function admitCodexCandidate(projectRoot, req, opts, { deadline, signal, o
         }
         if (usesOfficialNativeCodex(vm)) {
           const manualPelican = isManualPelican(req, picked.pin)
-          const near = vm.codex?.extra?.codex_5h_used_percent >= dispatchQuota(vm, livePolicy).limit_5h * 100 - 5
-          if (!manualPelican && (!nativeQuotaFresh(vm) || near)) {
+          const near = nearFiveHourLimit(vm, livePolicy)
+          if (!manualPelican && (!nativeQuotaFresh(vm, Date.now(), livePolicy) || near)) {
             const refreshed = await (opts.refreshQuota || queryOpenaiQuota)({ projectRoot, vmId: vm.id,
               policy: livePolicy, allowFetch: true, force: true })
             if (!refreshed.ok) {
@@ -603,12 +608,12 @@ async function admitCodexCandidate(projectRoot, req, opts, { deadline, signal, o
             }
           }
           const latest = syncLatestNativeQuota(projectRoot, getVm(projectRoot, vm.id), livePolicy)
-          const staleQuota = !manualPelican && !nativeQuotaFresh(latest)
-          const busyNearLimit = !manualPelican && latest?.codex?.extra?.codex_5h_used_percent >= dispatchQuota(latest, livePolicy).limit_5h * 100 - 5 &&
-            openAIRuntimeSignals(vm.id).inFlight > 1
+          const staleQuota = !manualPelican && !nativeQuotaFresh(latest, Date.now(), livePolicy)
+          const busyNearLimit = !manualPelican && nearFiveHourLimit(latest, livePolicy) &&
+            openAIRuntimeSignals(vm.id).inFlight > livePolicy.near_limit_concurrency
           if (!usesOfficialNativeCodex(latest) || latest.status !== 'running' || latest.native_handoff_required !== false ||
               latest.browser_login_receipt !== vm.browser_login_receipt || busyNearLimit ||
-              (!picked.pin && !isCodexSlotReady(summarizeVm(latest, projectRoot, opts.routing))) ||
+              (!picked.pin && !isCodexSlotReady(summarizeVm(latest, projectRoot, opts.routing), Date.now(), { quotaPolicy: livePolicy })) ||
               isCodexSlotParked(latest, Date.now(), livePolicy, { manualPelican }) || staleQuota) {
             if (busyNearLimit || staleQuota) unavailable = true
             if (vm.id === picked.home) {
@@ -906,7 +911,6 @@ export async function handleCodexProtocol({
   const hop = ops.streamCodexKernel || streamCodexKernel
   const writeCfg = ops.writeCodexKernelConfig || writeCodexKernelConfig
   const ensure = ops.ensureCodexKernel || ensureCodexKernel
-  const anthropicSse = protocol === 'anthropic.messages' ? createAnthropicSseState() : null
   const chatSse =
     protocol === 'openai.chat' || protocol === 'openai.completions'
       ? { id: 'codex', seq: 0, tools: new Map(), sawTool: false }
@@ -1206,18 +1210,13 @@ export async function handleCodexProtocol({
               if (!res.headersSent) writeSSEHeaders(res)
               if (protocol !== 'openai.responses') {
                 try {
-                  const mapped =
-                    protocol === 'anthropic.messages'
-                      ? responsesSseToAnthropicEvents(line, anthropicSse)
-                      : responsesSseToChatChunk(line, 'codex', chatSse)
+                  const mapped = responsesSseToChatChunk(line, 'codex', chatSse)
                   if (mapped) res.write(mapped)
                 } catch (error) {
                   if (error.code !== 'tool_arguments_mismatch') throw error
                   conversionError = { type: 'upstream_protocol_error', code: error.code, message: error.message }
                   res.write(
-                    protocol === 'anthropic.messages'
-                      ? `event: error\ndata: ${JSON.stringify({ type: 'error', error: conversionError })}\n\n`
-                      : `data: ${JSON.stringify({ error: conversionError })}\n\ndata: [DONE]\n\n`,
+                    `data: ${JSON.stringify({ error: conversionError })}\n\ndata: [DONE]\n\n`,
                   )
                 }
                 return
@@ -1282,7 +1281,7 @@ export async function handleCodexProtocol({
         last = result
         const hopUsage = result.usage || result.body?.usage || result.body?.response?.usage || null
         const usage = preferUsage(hopUsage, streamedUsage)
-        // Responses SSE is not a Claude assistant message, so the stream client
+        // Responses SSE is not a single message, so the stream client
         // reports ok:false / incomplete. A 200 hop that carried tokens still billed.
         const delivered =
           !conversionError && (result?.ok || (Number(result?.status) === 200 && usageTokens(usage) > 0))
@@ -1313,7 +1312,7 @@ export async function handleCodexProtocol({
           })
           const extracted = extractOpenaiUsage(usage)
           const serviceTier = responseServiceTier || usage?.service_tier || effectiveBody.service_tier || null
-          const disjoint = extracted ? openaiAnthropicUsageFromExtract(extracted) : null
+          const disjoint = extracted ? disjointUsageFromExtract(extracted) : null
           const logged = disjointOpenaiUsage(usage && serviceTier ? { ...usage, service_tier: serviceTier } : usage)
           logBag.usage = logged
           const imageUsage =
@@ -1343,9 +1342,7 @@ export async function handleCodexProtocol({
             try {
               const assembled = assembleCodexBodyFromSse(chunks, result.body || {})
               body =
-                protocol === 'anthropic.messages'
-                  ? codexBodyToAnthropicMessage(assembled, effectiveBody.model)
-                  : assembled
+                assembled
             } catch (error) {
               if (!isToolArgumentsError(error)) throw error
               stats.errors++
@@ -1365,7 +1362,7 @@ export async function handleCodexProtocol({
           reportOpenAIAttempt(vm.id, attemptKind, result?.ttftMs ?? null)
         if (failure?.code === 'codex_rpc_timeout')
           console.warn('[codex-rpc] timed out', { vm_id: vm.id, method: failure.rpc_method || null })
-        const failureHold = codexFailureHold(result)
+        const failureHold = codexFailureHold(result, Date.now(), codex.quota)
         if (failureHold) holdOpenAIAccount(vm.id, failureHold)
         if ((res.headersSent && !sentHeartbeat) || hopEmitted) {
           stats.errors++
@@ -1482,7 +1479,7 @@ function rejectCodexAdmission({ res, json, stats, logBag, picked, model }) {
     })
   }
   if (picked.error === 'pool_resting') {
-    // Every slot is off-shift: 503 like the Claude pool, timed to the first window open.
+    // Every slot is off-shift: 503, timed to the first window open.
     const waitMs = Number(picked.retryAt) - Date.now()
     if (!res.headersSent) res.setHeader?.('retry-after', String(Math.max(1, Math.ceil(waitMs / 1000) || 1)))
     return json(res, 503, {
@@ -1665,7 +1662,7 @@ export async function handleCodexSearch({
           status: last.status,
           headers: last.headers || {},
           body: parseJson(last.text),
-        })
+        }, Date.now(), codex.quota)
         if (!isSearchFailover(last)) break
       } finally {
         admitted.lease.release()
@@ -1828,7 +1825,7 @@ export async function handleCodexImages({
           status: last.status,
           headers: last.headers || {},
           body: parseJson(last.text),
-        })
+        }, Date.now(), codex.quota)
         if (last.status >= 200 && last.status < 300 && stickyRouter?.bind) {
           const move = admitted.picked.moveReason && admitted.picked.bound
           for (const key of admitted.picked.stickyKeys || [])

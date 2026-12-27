@@ -18,7 +18,7 @@ export function classifyCodexClient(headers = {}, body = {}, protocol = '') {
     headers['x-codex-installation-id'] ||
     headers['session-id']
   ) {
-    if (!CLAUDE_CODE_UA.test(ua)) return 'official_codex'
+    return 'official_codex'
   }
   if (
     OPENAI_SDK_UA.test(ua) ||
@@ -35,7 +35,7 @@ export function classifyCodexClient(headers = {}, body = {}, protocol = '') {
 export function restrictCodexClient(headers, body, routing = {}, protocol = '') {
   const clients = routing.codex?.clients || routing.clients || {}
   const kind = classifyCodexClient(headers, body, protocol)
-  if (clients[kind] === 'allow') return { ok: true, kind }
+  if (kind !== 'claude_code' && clients[kind] === 'allow') return { ok: true, kind }
   return {
     ok: false,
     kind,

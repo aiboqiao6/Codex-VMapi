@@ -1,12 +1,5 @@
-/**
- * Live credential view for the panel.
- * Go worker is the refresh owner; vm.json / SQLite runtime can lag for hours
- * on idle slots. Dashboard/list/detail read the slot file + /internal/health
- * and never send tokens to the console.
- */
-import { expiresAtToMs, mirrorWorkerCredentialsToVm, readSlotCredentialIdentity } from '../oauth/oauth-credentials.mjs'
-import { rustKernelHealth } from '../transport/rust-kernel-client.mjs'
-import { vmJsonPath } from '../vm/execution-context.mjs'
+import { expiresAtToMs } from '../oauth/oauth-credentials.mjs'
+import { codexKernelHealth } from '../transport/codex-kernel-client.mjs'
 import { slotExec } from '../vm/slot-runtime.mjs'
 import { CREDENTIAL_REFRESH_FAIL } from '../pool/availability.mjs'
 import { isCodexVm, getVm } from '../vm/vm-registry.mjs'
@@ -15,7 +8,6 @@ import { usesOfficialNativeCodex } from '../transport/codex-native-mode.mjs'
 
 export const LIVE_CREDENTIAL_SKEW_MS = 5 * 60 * 1000
 export const LIVE_CREDENTIAL_CACHE_MS = 3000
-const MIRROR_NEWER_MS = 2000
 
 let cache = { at: 0, map: null }
 
@@ -89,12 +81,6 @@ export function publicLiveCredential(health = null, fileIdentity = null, now = D
   }
 }
 
-function shouldMirror(vm, live) {
-  const vmMs = expiresAtToMs(vm?.expires_at || vm?.claude?.expires_at)
-  const liveMs = expiresAtToMs(live?.expires_at)
-  return !!(liveMs && liveMs > (vmMs || 0) + MIRROR_NEWER_MS && (live.has_access || live.has_refresh))
-}
-
 export async function collectLivePanelCredentials(
   projectRoot,
   vms = [],
@@ -102,10 +88,10 @@ export async function collectLivePanelCredentials(
 ) {
   const now = Date.now()
   if (cache.map && cacheMs > 0 && now - cache.at < cacheMs) return cache.map
-  const list = Array.isArray(vms) ? vms.filter((vm) => vm?.id) : []
+  const list = Array.isArray(vms) ? vms.filter((vm) => vm?.id && isCodexVm(vm)) : []
   const map = new Map()
   await mapPool(list, concurrency, async (vm) => {
-    if (isCodexVm(vm) && usesOfficialNativeCodex(getVm(projectRoot, vm.id))) {
+    if (usesOfficialNativeCodex(getVm(projectRoot, vm.id))) {
       const account = readCodexAccounts(projectRoot, vm.id)[0]
       if (account) {
         const live = publicLiveCredential(null, {
@@ -119,21 +105,15 @@ export async function collectLivePanelCredentials(
     }
     const exec = slotExec(projectRoot, vm)
     if (!exec) return
-    const file = readSlotCredentialIdentity(exec.homeDir)
     let health = null
     try {
-      health = await rustKernelHealth(exec, { timeoutMs })
+      health = await codexKernelHealth(exec, { timeoutMs })
     } catch (error) {
       health = { ok: false, code: 'worker_unavailable', error: String(error.message || error) }
     }
-    const live = publicLiveCredential(health, file)
+    const live = publicLiveCredential(health)
     if (!live.has_access && !live.has_refresh && !live.expires_at) return
     map.set(vm.id, live)
-    if (shouldMirror(vm, live) && exec.homeDir) {
-      try {
-        mirrorWorkerCredentialsToVm(vmJsonPath(projectRoot, vm.id), exec.homeDir)
-      } catch {}
-    }
   })
   cache = { at: Date.now(), map }
   return map

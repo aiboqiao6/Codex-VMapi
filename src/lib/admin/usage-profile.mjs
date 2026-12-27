@@ -21,13 +21,11 @@ const PERSONAL_TIER = Object.freeze({
 
 const RELAY_CONCURRENCY = Object.freeze({
   default_max_per_account: 2,
-  fable_max_per_account: 4,
   default_max_rpm: 0,
 })
 
 const PERSONAL_CONCURRENCY = Object.freeze({
   default_max_per_account: 256,
-  fable_max_per_account: 256,
   default_max_rpm: 0,
 })
 

@@ -117,21 +117,12 @@ describe('filterVms fleet chips', () => {
     ).toEqual(['revoked'])
   })
 
-  it('splits Claude and OpenAI slots', () => {
+  it('GPT filter excludes unsupported slots', () => {
     const claude = vm({ id: 'claude', platform: 'anthropic' })
     const openai = vm({ id: 'openai', platform: 'openai' })
     const rows = [...all, claude, openai]
     expect(filterVms(rows, '', 'all', 'gpt').map((row) => row.id)).toEqual([
       'openai',
-    ])
-    expect(filterVms(rows, '', 'all', 'claude').map((row) => row.id)).toEqual([
-      'pool',
-      'restricted',
-      'cool',
-      'off',
-      'leftover',
-      'warn',
-      'claude',
     ])
   })
 })

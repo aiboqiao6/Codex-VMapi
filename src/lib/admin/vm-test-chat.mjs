@@ -3,14 +3,9 @@ import { patchVmRecord } from '../vm/vm-registry.mjs'
 /**
  * Per-VM connectivity probe.
  *
- * Claude slots loopback POST /v1/messages.
  * Codex/GPT slots loopback POST /v1/responses.
  * Pin with master-only x-kin-vm. Does not call the Go worker directly.
  * Account tests have no separate deadline; background health probes retain theirs.
- *
- * Full OAuth Claude slots mimic official Claude Code (UA + 4-block rewrite).
- * Setup Token / Console Key use inference-style inbound: unofficial test UA, no
- * official four-gate inbound (context-1m / CC session scope would 401).
  */
 import http from 'node:http'
 import fs from 'node:fs'
@@ -18,20 +13,17 @@ import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { ACCOUNT_TEST_PREEMPTED, withManualPelican } from './account-test-control.mjs'
 import { DEFAULT_PELICAN_PROMPT, normalizeAccountTesting } from '../pool/account-health-policy.mjs'
-import { requestAccountReview, clearAccountLoginGuard, observeAccountFailure } from './account-health-monitor.mjs'
+import { requestAccountReview, observeAccountFailure } from './account-health-monitor.mjs'
 import { usesOfficialNativeCodex } from '../transport/codex-native-mode.mjs'
 import { callNativeAccount } from '../transport/codex-native-account.mjs'
 import path from 'node:path'
 import { readRoutingConfigFile } from '../core/config.mjs'
-import { getVm, vmHasClaudeCredential } from '../vm/vm-registry.mjs'
+import { getVm } from '../vm/vm-registry.mjs'
 import { isCodexVm } from '../vm/vm-kind.mjs'
 import { summarizeCodexSlot } from '../vm/codex-slot.mjs'
-import { listOfficialModels, validateOfficialModel } from '../protocol/models.mjs'
-import { getModelParams, getCapabilities } from '../protocol/model-policy.mjs'
 import { listGptPolicyModels, isGptModelEnabled, syncGptIdsIntoPolicy } from '../protocol/gpt-model-policy.mjs'
 import { CODEX_APP_VERSION, CODEX_USER_AGENT, parseCodexModelCatalog } from '../protocol/codex-models.mjs'
 import { isGptSeriesId } from '../protocol/gpt-ids.mjs'
-import { resolveOfficialCcInference } from '../vm/slot-engine.mjs'
 import {
   codexTextInput,
   DEFAULT_CODEX_REASONING_EFFORT,
@@ -47,8 +39,7 @@ export function normalizeTestPlatform(platform) {
     .trim()
     .toLowerCase()
   if (s === 'openai' || s === 'gpt' || s === 'codex' || s === 'chatgpt') return 'openai'
-  if (s === 'anthropic' || s === 'claude') return 'anthropic'
-  return 'all'
+  return !s || s === 'all' ? 'openai' : 'unsupported'
 }
 
 export function isGptTestModel(model = {}) {
@@ -67,8 +58,7 @@ function gptRank(id) {
 }
 
 export function listTestableModels(platform) {
-  if (['anthropic', 'claude'].includes(String(platform || '').toLowerCase()))
-    return listOfficialModels().filter((m) => m.enabled !== false)
+  if (normalizeTestPlatform(platform) !== 'openai') return []
   return listGptPolicyModels()
     .map((m) => ({ id: m.id, label: m.label || m.display_name || m.id, family: 'codex', source: 'gpt-policy' }))
     .sort((a, b) => gptRank(a.id) - gptRank(b.id) || String(a.id).localeCompare(String(b.id)))
@@ -79,8 +69,8 @@ export function testModelsView(platform) {
   return {
     items: listTestableModels(kind),
     platform: kind,
-    protocol: kind === 'openai' ? 'openai.responses' : kind === 'anthropic' ? 'anthropic.messages' : null,
-    inbound_path: kind === 'openai' ? '/v1/responses' : kind === 'anthropic' ? '/v1/messages' : null,
+    protocol: kind === 'openai' ? 'openai.responses' : null,
+    inbound_path: kind === 'openai' ? '/v1/responses' : null,
   }
 }
 
@@ -192,7 +182,7 @@ export async function resolveTestModels({
   nativeCall = callNativeAccount,
 } = {}) {
   const vm = vmId && projectRoot ? getVm(projectRoot, vmId) : null
-  const kind = vm ? (isCodexVm(vm) ? 'openai' : 'anthropic') : normalizeTestPlatform(platform)
+  const kind = vm ? (isCodexVm(vm) ? 'openai' : 'unsupported') : normalizeTestPlatform(platform)
   let source = 'policy'
   if (refresh && kind === 'openai' && projectRoot) {
     const live = await refreshCodexCatalogFromSlot({
@@ -246,7 +236,7 @@ function extractError(result, { wrapHop = true } = {}) {
   const body = result?.body
   const err = body?.error && typeof body.error === 'object' ? body.error : {}
   const headers = result?.headers || {}
-  const retry = headers['retry-after'] || headers['anthropic-ratelimit-requests-reset'] || null
+  const retry = headers['retry-after'] || null
   const requestId = headers['request-id'] || headers['x-request-id'] || err.request_id || null
   let message = extractText(body) || 'upstream error'
   const code = String(err.code || '')
@@ -262,9 +252,9 @@ function extractError(result, { wrapHop = true } = {}) {
   ) {
     message = 'wrap cli-hop 未就绪，未回退 Go HTTP（避免 OAuth extra usage）。'
   } else if (wrapHop && /no free slot|slot_busy/i.test(blob)) {
-    message = 'VM 内核槽已占满（不是 Anthropic 上游）。连续 session 半截后槽没释放。'
+    message = 'VM 内核槽已占满。连续 session 半截后槽没释放。'
   } else if (wrapHop && /provider error:.*connection error/i.test(blob)) {
-    message = 'VM wrap CLI 连接失败（不是 Anthropic 上游）。已回收槽内 kernel 并应同号重试。'
+    message = 'VM wrap CLI 连接失败。已回收槽内 kernel 并应同号重试。'
   } else if (
     result?.status === 429 &&
     (message === 'Error' || /rate_limit/i.test(message) || message === 'upstream error')
@@ -334,130 +324,6 @@ function parseSseBuffer(buffer, onEvent) {
     try {
       onEvent(JSON.parse(raw))
     } catch {}
-  }
-}
-
-async function consumeMessagesResponse(res) {
-  const status = res.status
-  const headers = {}
-  res.headers.forEach((v, k) => {
-    headers[k.toLowerCase()] = v
-  })
-  if (status < 200 || status >= 300) {
-    let body = null
-    try {
-      body = await res.json()
-    } catch {
-      try {
-        body = { error: { message: await res.text() } }
-      } catch {
-        body = { error: { message: 'upstream error' } }
-      }
-    }
-    return { ok: false, status, headers, body, text: '', usage: null, stop_reason: null, model: null }
-  }
-
-  const ctype = String(headers['content-type'] || '')
-  if (!ctype.includes('text/event-stream') && !ctype.includes('text/plain')) {
-    const body = await res.json().catch(() => null)
-    const blocks = Array.isArray(body?.content) ? body.content : []
-    const text = blocks
-      .filter((b) => b?.type === 'text')
-      .map((b) => b.text || '')
-      .join('')
-    return {
-      ok: true,
-      status,
-      headers,
-      body,
-      text,
-      usage: body?.usage || null,
-      stop_reason: body?.stop_reason || null,
-      model: body?.model || null,
-      vm_id: body?.kin?.vm_id || null,
-    }
-  }
-
-  const blocks = []
-  let usage = null
-  let stopReason = null
-  let stopSequence = null
-  let model = null
-  let messageId = null
-  let lastError = null
-  const reader = res.body.getReader()
-  const dec = new TextDecoder()
-  let buf = ''
-  const onEvent = (ev) => {
-    if (!ev || typeof ev !== 'object') return
-    if (ev.type === 'message_start' && ev.message) {
-      if (ev.message.id) messageId = ev.message.id
-      if (ev.message.usage) usage = { ...usage, ...ev.message.usage }
-      if (ev.message.model) model = ev.message.model
-    }
-    if (ev.type === 'message_delta') {
-      if (ev.delta?.stop_reason) stopReason = ev.delta.stop_reason
-      if (ev.delta && Object.prototype.hasOwnProperty.call(ev.delta, 'stop_sequence')) {
-        stopSequence = ev.delta.stop_sequence
-      }
-      if (ev.usage) usage = { ...usage, ...ev.usage }
-    }
-    if (ev.type === 'content_block_start' && ev.content_block) {
-      blocks[ev.index] = { ...ev.content_block }
-    } else if (ev.type === 'content_block_delta') {
-      const b = blocks[ev.index] || {}
-      const d = ev.delta || {}
-      if (d.type === 'text_delta') b.text = (b.text || '') + (d.text || '')
-      else if (d.type === 'thinking_delta') b.thinking = (b.thinking || '') + (d.thinking || '')
-      else if (d.type === 'signature_delta' && d.signature) b.signature = d.signature
-      blocks[ev.index] = b
-    } else if (ev.type === 'error') {
-      lastError = ev.error || ev
-    }
-  }
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buf += dec.decode(value, { stream: true })
-    buf = parseSseBuffer(buf, onEvent)
-  }
-  if (buf) parseSseBuffer(buf + '\n', onEvent)
-
-  const compact = blocks.filter(Boolean)
-  const text = compact
-    .filter((b) => b.type === 'text')
-    .map((b) => b.text || '')
-    .join('')
-  if (lastError) {
-    return {
-      ok: false,
-      status,
-      headers,
-      body: { error: lastError },
-      text,
-      usage,
-      stop_reason: stopReason,
-      model,
-    }
-  }
-  return {
-    ok: true,
-    status,
-    headers,
-    body: {
-      id: messageId,
-      type: 'message',
-      role: 'assistant',
-      model,
-      content: compact,
-      stop_reason: stopReason,
-      stop_sequence: stopSequence,
-      usage,
-    },
-    text,
-    usage,
-    stop_reason: stopReason,
-    model,
   }
 }
 
@@ -616,7 +482,7 @@ async function postV1Loopback({ path, baseUrl, apiKey, inbound, headers, vmId, t
   const ac = new AbortController()
   // Only the internal health monitor has a deadline; account tests wait for /v1.
   const timer = extraHeaders['x-kin-health-real'] === '1' ? setTimeout(() => ac.abort(), timeoutMs) : null
-  const endpoint = path === '/v1/responses' ? '/v1/responses' : '/v1/messages'
+  const endpoint = '/v1/responses'
   try {
     const res = await freshLoopbackRequest(`${baseUrl}${endpoint}`, {
       method: 'POST',
@@ -625,14 +491,14 @@ async function postV1Loopback({ path, baseUrl, apiKey, inbound, headers, vmId, t
         authorization: `Bearer ${apiKey}`,
         'x-api-key': apiKey,
         'x-kin-vm': vmId,
-        'x-session-id': headers['x-claude-code-session-id'] || '',
+        'x-session-id': headers['session-id'] || '',
         ...headers,
         ...extraHeaders,
       },
       body: JSON.stringify(inbound),
       signal: signal ? AbortSignal.any([signal, ac.signal]) : ac.signal,
     })
-    return endpoint === '/v1/responses' ? await consumeResponsesResponse(res) : await consumeMessagesResponse(res)
+    return await consumeResponsesResponse(res)
   } catch (e) {
     const aborted = ac.signal.aborted
     return {
@@ -654,10 +520,6 @@ async function postV1Loopback({ path, baseUrl, apiKey, inbound, headers, vmId, t
   } finally {
     clearTimeout(timer)
   }
-}
-
-async function postV1Messages(opts) {
-  return postV1Loopback({ ...opts, path: '/v1/messages' })
 }
 
 async function postV1Responses(opts) {
@@ -735,81 +597,10 @@ export async function runVmTestChat(opts = {}) {
   push('info', `开始测试凭证槽 ${vm.name || vmId}`)
   push('info', `状态 running=${vm.status === 'running'} schedulable=${vm.schedulable !== false}`)
   const routing = loadRouting(projectRoot)
-  if (!isCodexVm(vm)) {
-    if (!vmHasClaudeCredential(vm))
-      return done({
-        ok: false,
-        vm_id: vmId,
-        log,
-        error: { code: 'no_credential', message: 'Claude credential missing' },
-      })
-    const model = String(opts.model || listTestableModels('anthropic')[0]?.id || 'claude-haiku-4-5-20251001')
-    const checked = validateOfficialModel(model)
-    if (!checked.ok)
-      return done({
-        ok: false,
-        vm_id: vmId,
-        model,
-        log,
-        error: { code: 'model_not_allowed', message: 'Claude model is disabled or unavailable' },
-      })
-    const prompt = String(opts.prompt || normalizeAccountTesting(routing.codex?.account_testing).prompt).trim()
-    const maxTokens = Math.min(128000, Math.max(1, Math.floor(Number(opts.max_tokens) || 8192)))
-    try {
-      const result = await postV1Messages({
-        baseUrl,
-        apiKey,
-        vmId,
-        signal: opts.signal,
-        timeoutMs: Math.min(180000, Math.max(10000, Number(opts.timeoutMs) || 90000)),
-        inbound: {
-          model: checked.model,
-          messages: [{ role: 'user', content: prompt }],
-          max_tokens: maxTokens,
-          stream: true,
-        },
-        headers: {
-          'user-agent': 'kin-console-test/1.0',
-          'anthropic-version': '2023-06-01',
-          accept: 'text/event-stream',
-        },
-        extraHeaders: opts.extraHeaders || {},
-      })
-      return done({
-        ok: !!result.ok,
-        vm_id: vmId,
-        vm_name: vm.name,
-        model,
-        prompt,
-        max_tokens: maxTokens,
-        status: result.status || 0,
-        text: (result.text || extractText(result.body) || '').slice(0, 2 * 1024 * 1024),
-        usage: result.usage || result.body?.usage || null,
-        stop_reason: result.stop_reason || result.body?.stop_reason || null,
-        body: result.ok ? result.body : null,
-        error: result.ok ? null : extractError(result, { wrapHop: true }),
-        duration_ms: Date.now() - started,
-        via: 'v1-loopback',
-        credential_mode: 'oauth',
-        inference_engine: 'rust',
-        debug: { path: '/v1/messages', pin_vm: vmId, inbound_class: 'anthropic_messages' },
-        log,
-      })
-    } catch (e) {
-      return done({
-        ok: false,
-        vm_id: vmId,
-        model,
-        prompt,
-        log,
-        error: { code: 'loopback_error', message: String(e.message).slice(0, 300) },
-        duration_ms: Date.now() - started,
-      })
-    }
-  }
+  if (!isCodexVm(vm))
+    return done({ ok: false, error: { code: 'unsupported_platform', message: 'Only Codex accounts are supported' }, log })
   const codex = true
   const inferenceEngine = null
-  const cliHop = !codex && resolveOfficialCcInference(vm, routing) === 'cli-hop'
   const dataplane = null
   push('info', '推理 codex-kernel / ChatGPT')
 
@@ -827,15 +618,6 @@ export async function runVmTestChat(opts = {}) {
       })
     }
   }
-  const unofficial =
-    !codex &&
-    (cliHop ||
-      opts.unofficial === true ||
-      credMode === 'setup-token' ||
-      credMode === 'official-setup-token' ||
-      credMode === 'apikey')
-
-  const cliLayout = null
   push('info', '凭证 Codex OAuth · OpenAI Responses 入站')
 
   if (!vm.proxy?.url && !vm.proxy?.host) {
@@ -886,17 +668,15 @@ export async function runVmTestChat(opts = {}) {
   const configuredPrompt = normalizeAccountTesting(routing.codex?.account_testing).prompt
   const prompt = String(opts.prompt || configuredPrompt).trim() || DEFAULT_PROMPT
   const manualPelican = opts.manualPelican === true && (prompt === DEFAULT_PROMPT || prompt === configuredPrompt)
-  const params = getModelParams(model) || {}
-  const caps = getCapabilities(model) || {}
   const rawEffort = opts.reasoning_effort ?? opts.effort
   const effort = normalizeCodexReasoningEffort(
     rawEffort == null || rawEffort === '' ? DEFAULT_CODEX_REASONING_EFFORT : rawEffort,
   )
   let maxTokens = Number(opts.max_tokens)
   if (!Number.isFinite(maxTokens) || maxTokens <= 0) {
-    maxTokens = Number(params.max_tokens_default) || DEFAULT_MAX_TOKENS
+    maxTokens = DEFAULT_MAX_TOKENS
   }
-  maxTokens = Math.min(Math.max(1, Math.floor(maxTokens)), Number(params.max_tokens_cap) || 128000)
+  maxTokens = Math.min(Math.max(1, Math.floor(maxTokens)), 128000)
 
   push('info', `prompt=${JSON.stringify(prompt).slice(0, 120)} effort=${effort || 'none'}`)
 
@@ -924,7 +704,7 @@ export async function runVmTestChat(opts = {}) {
   const v1Path = '/v1/responses'
   push(
     'info',
-    `入站 ua=${headers['user-agent'] || '—'} beta=${headers['anthropic-beta'] || '(none)'} identity=${identitySource}`,
+    `入站 ua=${headers['user-agent'] || '—'} identity=${identitySource}`,
   )
   push('info', `loopback POST ${v1Path} pin=x-kin-vm:${vmId}（站点用户路径，不直调 worker）`)
 
@@ -959,19 +739,7 @@ export async function runVmTestChat(opts = {}) {
   const text = result?.text || extractText(result?.body)
   const usage = result?.usage || result?.body?.usage || null
   let errObj = result?.ok ? null : extractError(result, { wrapHop: !codex })
-  if (errObj && result?.status === 401 && (credMode === 'setup-token' || credMode === 'official-setup-token')) {
-    errObj = {
-      ...errObj,
-      code: 'setup_token_invalid',
-      message: `${errObj.message}。Setup Token 已按 inference 入站；上游仍 401 表示票已失效，请重新走官方 claude setup-token 导入。`,
-    }
-  } else if (errObj && result?.status === 401 && credMode === 'apikey') {
-    errObj = {
-      ...errObj,
-      code: 'apikey_invalid',
-      message: `${errObj.message}。Console Key 入站已去掉 oauth beta；上游仍 401 表示密钥无效。`,
-    }
-  } else if (errObj && credMode === 'codex' && looksLikeCodexUnauthorized(result)) {
+  if (errObj && credMode === 'codex' && looksLikeCodexUnauthorized(result)) {
     const refreshFailed = log.some((row) => /OAuth 刷新失败/.test(String(row.message || '')))
     errObj = {
       ...errObj,
@@ -1000,7 +768,7 @@ export async function runVmTestChat(opts = {}) {
     if (errObj.request_id) push('info', `request_id=${errObj.request_id}`)
     if (result?.status === 401 && /revoked/i.test(String(errObj.message || errObj.upstream_message || ''))) {
       try {
-        opts.accountQuota?.recordLastProbe?.(vm.claude?.account_uuid || vm.account_uuid || vmId, {
+        opts.accountQuota?.recordLastProbe?.(vm.account_uuid || vmId, {
           ok: false,
           source: 'test-chat',
           error: errObj.message,
@@ -1014,7 +782,7 @@ export async function runVmTestChat(opts = {}) {
     ok: !!result?.ok,
     vm_id: vmId,
     vm_name: vm.name || null,
-    account_uuid: vm.claude?.account_uuid || vm.account_uuid || null,
+    account_uuid: vm.account_uuid || null,
     model,
     prompt,
     max_tokens: maxTokens,
@@ -1029,12 +797,10 @@ export async function runVmTestChat(opts = {}) {
     credential_mode: credMode,
     inference_engine: inferenceEngine,
     dataplane,
-    official_cc_inference: null,
     debug: {
       path: v1Path,
       pin_vm: vmId,
       inbound_ua: headers['user-agent'] || null,
-      inbound_beta: headers['anthropic-beta'] || null,
       inbound_class: 'openai_responses',
       rewritten: Array.isArray(inbound?.system) && inbound.system.length >= 4,
       thinking: inbound?.thinking?.type || null,
@@ -1042,7 +808,6 @@ export async function runVmTestChat(opts = {}) {
       upstream_model: result?.model || result?.body?.model || null,
       inference_engine: inferenceEngine,
       dataplane,
-      official_cc_inference: null,
     },
     log,
   })

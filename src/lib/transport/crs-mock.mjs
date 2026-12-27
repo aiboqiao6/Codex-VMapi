@@ -46,7 +46,7 @@ function message({ text, stop = 'end_turn', content = null }) {
     type: 'message',
     id: 'msg_crs_mock',
     role: 'assistant',
-    model: process.env.KIN_MOCK_MODEL || 'claude-haiku-4-5-20251001',
+    model: process.env.KIN_MOCK_MODEL || 'gpt-5.4',
     content: content || [{ type: 'text', text }],
     stop_reason: stop,
     usage: {
@@ -83,8 +83,7 @@ export function mockCrsPayload(options = {}) {
       transportError: false,
       body: { type: 'error', error: { type: 'rate_limit_error', message: '5h account quota exhausted' } },
       headers: {
-        'anthropic-ratelimit-unified-5h-status': 'rejected',
-        'anthropic-ratelimit-unified-5h-reset': String(Date.now() + 60_000),
+        'retry-after': '60',
       },
     }
   }
@@ -121,7 +120,7 @@ export function mockCrsPayload(options = {}) {
     status: 200,
     via: 'go-worker',
     body: message({ text }),
-    headers: { 'anthropic-ratelimit-requests-remaining': '99' },
+    headers: { 'x-ratelimit-remaining-requests': '99' },
   }
 }
 

@@ -1,34 +1,14 @@
-/**
- * Slot data-plane engine + unofficial persona override.
- *
- * inference_engine: 公开仓只认 `rust` = cli-hop（kernel → Claude Code）。
- * 历史 `go` / worker 取值一律收成 rust，不再启用 Go HTTP 转发。
- * rust 下 official_cc inference 强制 cli-hop。
- * Setup Token 换票走 sessionKey/PKCE 脚本，不启 claude setup-token PTY；
- * 推理仍跟槽位 engine：配 rust 就 cli-hop。
- * persona_preset official|official_full|zero|official_303 on a VM overrides the global protocol;
- * empty inherits routing.compatibility.persona_preset.
- */
-import {
-  normalizePersonaPreset,
-  OFFICIAL_303_PRESET,
-  personaPresetFromLegacyMode,
-} from '../identity/persona-template.mjs'
 import { isCodexVm } from './vm-kind.mjs'
 
 export const INFERENCE_ENGINES = Object.freeze(['rust'])
-export const SLOT_PERSONA_PRESETS = Object.freeze(['official', 'official_full', 'zero', OFFICIAL_303_PRESET])
 export const OFFICIAL_CC_INFERENCES = Object.freeze(['http', 'cli-hop'])
-export const KERNEL_DATAPLANES = Object.freeze(['wrap', 'cc', 'crag'])
+export const KERNEL_DATAPLANES = Object.freeze(['wrap'])
 export const CONTAINER_CLI_NODE_BIN = '/home/kincli/.kin/cli-node'
-export const CONTAINER_CC_NODE_BIN = '/home/kincli/.kin/cc-node'
-export const CONTAINER_CRAG_CLAUDE_BIN = CONTAINER_CC_NODE_BIN
 // Cluster-node slots run the self-contained image: binaries live in the image,
 // not in the bind-mounted home (see cluster/slot-image.mjs).
 export const REMOTE_KIN_DIR = '/opt/kin'
 export const REMOTE_KERNEL_ENTRY = `${REMOTE_KIN_DIR}/kin-kernel`
 export const REMOTE_CLI_NODE_BIN = `${REMOTE_KIN_DIR}/cli-node`
-export const REMOTE_CC_NODE_BIN = `${REMOTE_KIN_DIR}/cc-node`
 
 export const KERNEL_NATIVE_SLOT_COUNT = 20
 export const SESSION_SLOT_MIN = 1
@@ -84,26 +64,6 @@ export function normalizeInferenceEngine(value, { inherit = false } = {}) {
   return inherit ? '' : 'rust'
 }
 
-export function normalizeSlotPersonaPreset(value, { inherit = false } = {}) {
-  const raw = String(value ?? '')
-    .trim()
-    .toLowerCase()
-  if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default') {
-    return inherit ? '' : null
-  }
-  if (raw === 'official_full' || raw === 'full' || raw === 'agent_official') return 'official_full'
-  if (
-    raw === 'official' ||
-    raw === 'official_prompt' ||
-    raw === 'prompt' ||
-    raw === 'agent_prompt' ||
-    raw === 'cc_prompt'
-  )
-    return 'official'
-  if (raw === 'zero' || raw === 'zero_inject' || raw === '0inject' || raw === '0-inject') return 'zero'
-  if (raw === OFFICIAL_303_PRESET || raw === '303' || raw === 'official-303') return OFFICIAL_303_PRESET
-  return inherit ? '' : null
-}
 
 function optionalBool(value, fallback) {
   if (value == null || value === '') return fallback
@@ -146,12 +106,8 @@ export function normalizeKernelDataplane(value, { inherit = false } = {}) {
   if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default' || raw === 'auto') {
     return inherit ? '' : 'wrap'
   }
-  if (raw === 'wrap' || raw === 'cli-node' || raw === 'native-messages' || raw === 'nativemessages') {
+  if (raw === 'wrap' || raw === 'cli-node') {
     return 'wrap'
-  }
-  if (raw === 'cc' || raw === 'cc-node') return 'cc'
-  if (raw === 'crag' || raw === 'official-cli' || raw === 'official-cc' || raw === 'claude-code') {
-    return 'crag'
   }
   return inherit ? '' : 'wrap'
 }
@@ -166,9 +122,9 @@ export function resolveKernelDataplane(vm, routing = {}) {
 export function parseKernelDataplanePatch(value) {
   if (value == null || value === '') return { ok: true, value: '' }
   const parsed = normalizeKernelDataplane(value, { inherit: true })
-  if (!parsed) return { ok: true, value: '' }
+  if (!parsed && /^(inherit|global|default|auto)$/i.test(String(value).trim())) return { ok: true, value: '' }
   if (!KERNEL_DATAPLANES.includes(parsed)) {
-    return { ok: false, error: 'dataplane must be wrap, cc, or crag' }
+    return { ok: false, error: 'dataplane must be wrap' }
   }
   return { ok: true, value: parsed }
 }
@@ -181,7 +137,7 @@ export function normalizeOfficialCcInference(value, { inherit = false } = {}) {
   if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default') {
     return inherit ? '' : 'http'
   }
-  if (raw === 'http' || raw === 'hop' || raw === 'anthropic-api' || raw === 'anthropic_api') return 'http'
+  if (raw === 'http' || raw === 'hop') return 'http'
   if (raw === 'cli-hop' || raw === 'clihop' || raw === 'local-cli' || raw === 'local_cli') return 'cli-hop'
   return inherit ? '' : 'http'
 }
@@ -212,36 +168,6 @@ export function parseOfficialCcInferencePatch(value) {
   return { ok: false, error: 'official_cc.inference must be http, cli-hop, or empty' }
 }
 
-export function resolveSlotPersonaPreset(vm, routing = {}) {
-  const fromVm = normalizeSlotPersonaPreset(vm?.persona_preset, { inherit: true })
-  if (fromVm) return fromVm
-  const compat = routing?.compatibility || {}
-  if (compat.persona_preset != null && String(compat.persona_preset).trim() !== '') {
-    return normalizePersonaPreset(compat.persona_preset)
-  }
-  return personaPresetFromLegacyMode(compat.persona_inject)
-}
-
-export function personaModeFromPreset(preset) {
-  if (preset === 'zero') return 'zero'
-  if (preset === 'official') return 'official_prompt'
-  if (preset === 'official_full') return 'official_full'
-  if (preset === OFFICIAL_303_PRESET) return OFFICIAL_303_PRESET
-  return null
-}
-
-/** Wrap CLI layout follows the resolved persona preset. zero stays zero; official / custom → identity. */
-export function resolveCliSystemLayout(vm, routing = {}) {
-  const preset = resolveSlotPersonaPreset(vm, routing)
-  if (preset === 'zero') return 'zero'
-  return 'identity'
-}
-
-/** Explicit hop mode when the VM overrides global protocol. Null = inherit. */
-export function slotPersonaModeOverride(vm) {
-  return personaModeFromPreset(normalizeSlotPersonaPreset(vm?.persona_preset, { inherit: true }))
-}
-
 export function parseInferenceEnginePatch(value) {
   if (value == null) return { ok: true, value: '' }
   const raw = String(value).trim().toLowerCase()
@@ -261,34 +187,17 @@ export function parseInferenceEnginePatch(value) {
   return { ok: false, error: 'inference_engine must be rust or empty' }
 }
 
-export function parseSlotPersonaPresetPatch(value) {
-  if (value == null) return { ok: true, value: '' }
-  const raw = String(value).trim().toLowerCase()
-  if (!raw || raw === 'inherit' || raw === 'global' || raw === 'default') {
-    return { ok: true, value: '' }
-  }
-  const preset = normalizeSlotPersonaPreset(raw)
-  if (preset) return { ok: true, value: preset }
-  return { ok: false, error: 'persona_preset must be official, official_full, zero, official_303, or empty' }
-}
-
 export function parseSlotEnginePolicyPatch(body = {}) {
   const hasEngine = Object.prototype.hasOwnProperty.call(body, 'inference_engine')
-  const hasPersona = Object.prototype.hasOwnProperty.call(body, 'persona_preset')
   const hasDataplane = Object.prototype.hasOwnProperty.call(body, 'dataplane')
-  if (!hasEngine && !hasPersona && !hasDataplane) {
-    return { ok: false, error: 'inference_engine, persona_preset or dataplane required' }
+  if (!hasEngine && !hasDataplane) {
+    return { ok: false, error: 'inference_engine or dataplane required' }
   }
   const patch = {}
   if (hasEngine) {
     const parsed = parseInferenceEnginePatch(body.inference_engine)
     if (!parsed.ok) return parsed
     patch.inference_engine = parsed.value
-  }
-  if (hasPersona) {
-    const parsed = parseSlotPersonaPresetPatch(body.persona_preset)
-    if (!parsed.ok) return parsed
-    patch.persona_preset = parsed.value
   }
   if (hasDataplane) {
     const parsed = parseKernelDataplanePatch(body.dataplane)
@@ -359,7 +268,7 @@ export function validateInferenceRoutingPatch(body = {}) {
   if (Object.prototype.hasOwnProperty.call(body.inference, 'dataplane')) {
     const parsed = parseKernelDataplanePatch(body.inference.dataplane)
     if (!parsed.ok) errors.push(parsed.error)
-    else if (!parsed.value) errors.push('inference.dataplane 必须是 wrap、cc 或 crag')
+    else if (!parsed.value) errors.push('inference.dataplane 必须是 wrap')
   }
   return errors
 }

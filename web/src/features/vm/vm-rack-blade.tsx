@@ -13,7 +13,7 @@ import { tierVisual } from '@/lib/tier-visual'
 import { cn } from '@/lib/utils'
 import { slotCredentialLabel } from '@/lib/vm-kind'
 import {
-  claudeTier,
+  accountPlan,
   credentialStatus,
   poolStatus,
   restrictionCopy,
@@ -82,7 +82,7 @@ export function TierBadge({ vm, className }: { vm: Vm; className?: string }) {
         className
       )}
     >
-      {claudeTier(vm).label}
+      {accountPlan(vm).label}
     </span>
   )
 }

@@ -1,6 +1,6 @@
 import type { Vm } from '@/types/panel-vm'
 import { isCodexVm } from '@/lib/vm-kind'
-import { claudeTier } from '@/lib/vm-status'
+import { accountPlan } from '@/lib/vm-status'
 
 export type TierKey = 'pro' | 'max' | 'codex' | 'none' | 'unknown'
 
@@ -55,7 +55,7 @@ const SKIN: Record<'pro' | 'max' | 'codex', TierVisual> = {
 
 export function tierVisual(vm: Vm | undefined): TierVisual {
   if (isCodexVm(vm)) return SKIN.codex
-  const key = claudeTier(vm).key
+  const key = accountPlan(vm).key
   if (key === 'pro' || key === 'max') return SKIN[key]
   if (key === 'unknown') return UNCONFIRMED
   return NEUTRAL

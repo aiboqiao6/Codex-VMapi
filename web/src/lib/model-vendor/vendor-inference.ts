@@ -5,7 +5,6 @@
 // (first-match by array order); host prefixes are skipped when scanning
 // "org/model" style names.
 
-/** Bedrock-style region prefixes (us.anthropic.… / us-gov.…). */
 const REGION_PREFIX = /^(us|eu|jp|au|apac|global|us-gov|ca|sa)\./
 
 export function stripRegionPrefix(value: string): string {
@@ -18,7 +17,6 @@ export function stripRegionPrefix(value: string): string {
  * Call-name prefix -> vendor slug ("openai/gpt-5.5" 的 "openai"、HF 风格 "deepseek-ai" 等)。
  */
 export const PREFIX_VENDOR_ALIAS: Record<string, string> = {
-  anthropic: 'anthropic',
   openai: 'openai',
   google: 'google',
   'meta-llama': 'meta',
@@ -183,7 +181,6 @@ export const KEYWORD_VENDOR_RULES: ReadonlyArray<readonly [RegExp, string]> = [
     /\bgpt-|\bo1-|\bo3-|\bo4-|davinci|\bwhisper\b|dall-e|\bchatgpt|text-embedding-(ada|3)/,
     'openai',
   ],
-  [/claude/, 'anthropic'],
   [/facebook|\bbart-|\bopt-\d|blenderbot/, 'meta'],
 ]
 
@@ -321,7 +318,6 @@ export function inferVendorFromModelName(modelName: string): string {
  */
 export const VENDOR_DISPLAY_NAMES: Record<string, string> = {
   other: 'Other',
-  anthropic: 'Anthropic',
   openai: 'OpenAI',
   google: 'Google',
   meta: 'Meta',

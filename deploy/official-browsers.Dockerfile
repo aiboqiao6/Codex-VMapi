@@ -7,7 +7,6 @@ ARG EDGE_SHA256
 ARG CHROME_VERSION
 ARG EDGE_VERSION
 ARG CHROME_ARCH
-ARG CLAUDE_RUNTIME=""
 COPY packages/ /opt/vendor-packages/
 RUN echo "${CHROME_SHA256}  /opt/vendor-packages/google-chrome.deb" | sha256sum -c - \
     && echo "${EDGE_SHA256}  /opt/vendor-packages/microsoft-edge.deb" | sha256sum -c - \
@@ -46,6 +45,5 @@ LABEL vm2api.browser.family="official-chrome-edge" vm2api.browser.original="vend
 LABEL vm2api.passkeys="keepassxc" vm2api.adblock="ublock-origin-lite"
 LABEL vm2api.chrome.version="${CHROME_VERSION}" vm2api.edge.version="${EDGE_VERSION}"
 LABEL vm2api.chrome.arch="${CHROME_ARCH}" vm2api.edge.arch="amd64"
-LABEL vm2api.claude.runtime="${CLAUDE_RUNTIME}"
 USER 10099:987
 CMD ["python3", "/opt/browser-tools/environment.py"]

@@ -2,7 +2,6 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE} AS account-runtime
 USER root
-RUN mkdir -p /opt/claude
 
 FROM node:22-trixie-slim@sha256:68c76cfad89921b927eae28ba21407475e29d0ce450afcdbe70c1532db042b64
 USER root
@@ -26,21 +25,7 @@ RUN printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "25";' \
     && ln -s /usr/bin/firefox-esr /opt/browser/firefox/firefox \
     && rm -rf /var/lib/apt/lists/* /opt/browser-build-apt-cache
 COPY --from=account-runtime /opt/official-codex/ /opt/official-codex/
-COPY --from=account-runtime /opt/claude/ /opt/claude/
-COPY claude-apt-cache/ /opt/claude-build-apt-cache/
-COPY claude-apt-lists/ /var/lib/apt/lists/
-# Optional original Claude runtime; never changes host binfmt registration.
-RUN set -eu; if [ -x /opt/claude/kin-kernel ]; then \
-      if [ "$(dpkg --print-architecture)" = arm64 ]; then \
-        dpkg --add-architecture amd64; apt-get --error-on=any update; \
-        find /opt/claude-build-apt-cache -maxdepth 1 -type f -name '*.deb' \
-          -exec cp -t /var/cache/apt/archives/ {} +; \
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libc6:amd64 libstdc++6:amd64; \
-      fi; \
-      ln -s "/opt/claude/kin-worker-$(dpkg --print-architecture)" /usr/local/bin/kin-worker; \
-    fi; rm -rf /opt/claude-build-apt-cache /var/lib/apt/lists/*
 # WM_DELETE_WINDOW lets Firefox flush cookies, history, and site storage.
-COPY claude-apt-lists/ /var/lib/apt/lists/
 RUN apt-get --error-on=any update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wmctrl \
     && rm -rf /var/lib/apt/lists/*
 COPY extensions/ /opt/extensions/
@@ -51,9 +36,7 @@ COPY node_modules/ /opt/browser-tools/node_modules/
 COPY firefox.json /usr/lib/firefox-esr/distribution/policies.json
 COPY firefox.json /etc/firefox/policies/policies.json
 COPY keepassxc-native.json /usr/lib/mozilla/native-messaging-hosts/org.keepassxc.keepassxc_browser.json
-ARG CLAUDE_RUNTIME=""
 LABEL vm2api.browser.family="firefox" vm2api.passkeys="keepassxc" vm2api.adblock="ublock-origin"
-LABEL vm2api.claude.runtime="${CLAUDE_RUNTIME}"
 ENV HOME=/home/kincli CODEX_HOME=/home/kincli/.codex LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 TZ=UTC
 WORKDIR /home/kincli
 USER 10099:987

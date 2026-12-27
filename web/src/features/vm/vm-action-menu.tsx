@@ -15,7 +15,7 @@ import {
   Undo2,
   UserRoundPlus,
 } from 'lucide-react'
-import { canRefreshCredential, credTypeOf } from '@/lib/cred-type'
+import { canRefreshCredential } from '@/lib/cred-type'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
@@ -36,9 +36,7 @@ import { useDispatchToggle } from './codex-dispatch'
 /** 无法刷新时给出原因，与详情页 refreshBlocked 文案一致。 */
 export function refreshBlockedReason(vm: Vm): string {
   if (canRefreshCredential(vm)) return ''
-  return credTypeOf(vm) === 'apikey'
-    ? 'Console API Key 不能刷新'
-    : '没有 refresh 令牌，无法刷新'
+  return '没有 refresh 令牌，无法刷新'
 }
 
 /**

@@ -32,7 +32,7 @@ export function SystemPromptPane({
       <p className='text-sm text-muted-foreground'>
         作用于官方 GPT 客户端和 API 供应商的 Responses / Chat 请求。GPT
         仅新会话采用保存后的内容，已有会话和工具续接沿用原指令；API
-        供应商从下一次请求生效。原版 Claude 不应用此设置。
+        供应商从下一次请求生效。
       </p>
       <div className='space-y-2'>
         <Label htmlFor={id}>指令内容</Label>

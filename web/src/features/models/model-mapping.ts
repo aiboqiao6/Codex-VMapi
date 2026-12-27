@@ -17,7 +17,7 @@ export const ALIAS_PROBLEM_TEXT: Record<AliasProblem, string> = {
   empty: '别名不能为空',
   whitespace: '别名不能包含空白',
   duplicate: '别名重复',
-  anthropic: 'Anthropic 模型名会劫持 Claude 请求',
+  anthropic: '该名称为保留模型名',
   image_tool: '图像模型不能映射',
 }
 

@@ -5,7 +5,7 @@ import {
   expiresAtToMs,
   fmtResetClock,
   resetCountdown,
-} from '@/lib/fable-status'
+} from '@/lib/quota-status'
 import { fmtNum, fmtUsd } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { vmCostLedger } from '@/lib/vm-usage'
@@ -16,7 +16,7 @@ import { vmWindows, type WindowReadout } from '@/features/vm/vm-rack-model'
 
 /**
  * 请求 / 用量窗口 / 成本三块共用的行高。列表里三列并排时，
- * 5H、7D 与第三行（Fable / 总计）逐行落在同一条基线上。
+ * 5H、7D 与第三行（总计）逐行落在同一条基线上。
  */
 export const METRIC_ROW = 'h-5'
 
@@ -123,7 +123,7 @@ function WindowRow({
   )
 }
 
-/** GPT 槽：查询 / 重置券；Claude 完整 OAuth：原生限额查询 / 重置。 */
+/** GPT 槽：查询 / 重置券； */
 export function VmQuotaActions({ vm }: { vm: Vm; now: number }) {
   return <OpenaiQuotaActions vm={vm} compact />
 }

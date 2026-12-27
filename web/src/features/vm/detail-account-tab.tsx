@@ -5,7 +5,7 @@ import { type CredType, credTypeLabel } from '@/lib/cred-type'
 import { fmtExpiresAt, fmtNum } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { isCodexVm } from '@/lib/vm-kind'
-import { claudeTier, credExpiry } from '@/lib/vm-status'
+import { accountPlan, credExpiry } from '@/lib/vm-status'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { TabsContent } from '@/components/ui/tabs'
@@ -38,7 +38,6 @@ type VmAccountTabProps = {
   acc: Record<string, unknown>
   dash: { data: Dashboard | undefined }
   credType: CredType
-  officialCc: boolean
   u5: number
   u7: number
   tierKey: string
@@ -132,7 +131,7 @@ export function VmAccountTab(props: VmAccountTabProps) {
                 <StatusMark tone={credExpiry(vm)} variant='pill' />
               </Field>
               <VmPrioritySetting key={vm.id} vm={vm} />
-              {isCodexVm(vm) || claudeTier(vm).key !== 'none' ? (
+              {isCodexVm(vm) || accountPlan(vm).key !== 'none' ? (
                 <Field label='套餐' compact>
                   <OpenaiPlanBadge vm={vm} />
                 </Field>
@@ -140,27 +139,16 @@ export function VmAccountTab(props: VmAccountTabProps) {
               <Field label='订阅' compact>
                 <SubscriptionExpiry vm={vm} />
               </Field>
-              {credType === 'apikey' ? (
-                <Field label='Key' compact>
-                  {vm.has_token ? '已写入' : '—'}
-                </Field>
-              ) : (
-                <>
-                  <Field label='Access' compact>
-                    {vm.has_token ? '已绑定' : '—'}
-                  </Field>
-                  <Field label='Refresh' compact>
-                    {vm.has_refresh ? '已绑定' : '—'}
-                  </Field>
-                  <Field label='过期' compact>
-                    {fmtExpiresAt(vm.expires_at)}
-                  </Field>
-                </>
-              )}
-              <Field
-                label={isCodexVm(vm) ? 'ChatGPT 账号' : 'Claude 账号'}
-                compact
-              >
+              <Field label='Access' compact>
+                {vm.has_token ? '已绑定' : '—'}
+              </Field>
+              <Field label='Refresh' compact>
+                {vm.has_refresh ? '已绑定' : '—'}
+              </Field>
+              <Field label='过期' compact>
+                {fmtExpiresAt(vm.expires_at)}
+              </Field>
+              <Field label='ChatGPT 账号' compact>
                 {
                   <span className='text-sm'>
                     {String(

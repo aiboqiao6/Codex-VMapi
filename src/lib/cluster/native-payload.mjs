@@ -6,7 +6,6 @@
  *   kin-kernel   slot kernel (prebuilt; ships separately from the Linux payload)
  *   cli-node     wrap dataplane CLI (prebuilt)
  *   cc-node      cc dataplane CLI (prebuilt)
- *   kin-worker   telemetry / oauth sidecar (Go, `GOOS=darwin GOARCH=arm64`)
  *
  * They are read from KIN_DARWIN_PAYLOAD_DIR, default <project>/payload/darwin-arm64.
  * On the node they live in <root>/native/<digest>/: content-addressed, shared by
@@ -20,7 +19,7 @@ import path from 'node:path'
 import { openSftp, runRemote, shellQuote, writeRemoteFile } from './remote-fs.mjs'
 import { ClusterError } from './ssh-link.mjs'
 
-export const NATIVE_PAYLOAD_FILES = Object.freeze(['kin-kernel', 'cli-node', 'cc-node', 'kin-worker'])
+export const NATIVE_PAYLOAD_FILES = Object.freeze(['kin-kernel', 'cli-node'])
 const COMPLETE_MARK = '.complete'
 const CPU_TYPE_ARM64 = 0x0100000c
 const FAT_MAGIC = 0xcafebabe

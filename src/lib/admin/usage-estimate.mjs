@@ -177,7 +177,7 @@ export function calculateCost(usage = {}, model = null) {
       price_version: version,
       mode: selected.mode,
       service_tier,
-      speed: selected.mode === 'fast' ? 'fast' : platform === 'anthropic' ? 'standard' : billedSpeed(u),
+      speed: selected.mode === 'fast' ? 'fast' : billedSpeed(u),
       long_context: selected.long_context,
       ...tokens,
     })

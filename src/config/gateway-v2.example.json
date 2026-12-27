@@ -20,7 +20,6 @@
     "images": true,
     "multi_turn_native": true,
     "sticky": "vm-account",
-    "claude_session": false,
     "forward_default": "relay",
     "stream_delivery_default": "realtime",
     "stream_delivery_optional": "verified",

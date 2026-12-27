@@ -6,8 +6,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 987 kincli \
  && useradd -u 999 -g 987 -d /home/kincli -m -s /bin/bash kincli \
- && echo "ubuntu-24.04" > /etc/kin-os \
- && echo "claude-code=2.1.293" > /etc/kin-claude
+ && echo "ubuntu-24.04" > /etc/kin-os
 WORKDIR /home/kincli
 USER kincli
 CMD ["sleep", "infinity"]

@@ -182,7 +182,7 @@ describe('rackTotals', () => {
 })
 
 describe('vmWindows', () => {
-  it('adds Fable only on Max, after 5H and 7D', () => {
+  it('ignores retired usage windows', () => {
     const max = vmWindows(
       vm({
         usage_has_fable: true,
@@ -190,8 +190,7 @@ describe('vmWindows', () => {
         reset_7d_oi: '2099-01-01T00:00:00Z',
       })
     )
-    expect(max.map((w) => w.key)).toEqual(['5h', '7d', 'fable'])
-    expect(max[2].pct).toBe(30)
+    expect(max.map((w) => w.key)).toEqual(['5h', '7d'])
     expect(vmWindows(vm({ usage_has_fable: false })).map((w) => w.key)).toEqual(
       ['5h', '7d']
     )

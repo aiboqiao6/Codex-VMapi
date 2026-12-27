@@ -85,7 +85,7 @@ export function parseLimitResetFromMessage(message, now = Date.now()) {
 
 /** Which Extra window a CLI limit text names. */
 export function limitWindowFromMessage(message) {
-  return /weekly|opus limit|sonnet limit|7-day|seven.day/i.test(String(message || '')) ? '7d' : '5h'
+  return /weekly|7-day|seven.day/i.test(String(message || '')) ? '7d' : '5h'
 }
 
 /** CLI plan-limit text (`You've hit your limit`, `out of extra usage`). Not `extra usage required`. */
@@ -104,23 +104,6 @@ export function isAccountQuotaExhausted(result = {}, limitText = '') {
   if (!result || result.ok) return false
   if (isPlanLimitMessage(limitText)) return true
   return Number(result.status) === 429 && result.via !== 'pool-failover'
-}
-
-/**
- * Wrap CLI often reports Extra 5h/7d as `You've hit your limit` without HTTP headers.
- * The reset comes from the text; an elapsed leftover reset must never be reused.
- */
-export function extraHeadersFromLimitError(message, headers = {}, now = Date.now()) {
-  const h = { ...(headers || {}) }
-  if (Object.keys(h).some((key) => /ratelimit-unified-(5h|7d)-status/i.test(key))) return h
-  const text = String(message || '')
-  if (!isPlanLimitMessage(text)) return h
-  const window = limitWindowFromMessage(text)
-  h[`anthropic-ratelimit-unified-${window}-status`] = 'rejected'
-  h[`anthropic-ratelimit-unified-${window}-utilization`] = '1'
-  const resetMs = parseLimitResetFromMessage(text, now)
-  if (resetMs) h[`anthropic-ratelimit-unified-${window}-reset`] = String(Math.floor(resetMs / 1000))
-  return h
 }
 
 export function parseUsedAtMs(value) {

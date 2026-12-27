@@ -21,7 +21,6 @@ function TestBody({ vm }: { vm: Vm }) {
       vm={vm}
       credType={credTypeOf(vm)}
       isCodex={isCodexVm(vm)}
-      dataplane={vm.resolved_dataplane}
       schedule={<VmTestSchedule key={vm.id} vm={vm} {...chat} />}
     />
   )

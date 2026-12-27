@@ -19,7 +19,6 @@ export const GATEWAY_CAPABILITIES = {
   images: true,
   multi_turn_native: true,
   sticky: 'vm-account',
-  claude_session: false,
   workspace_default: 'client',
   tool_execution: 'client',
   forward_default: 'relay',
@@ -66,7 +65,7 @@ export function pickSchedulableVmId(projectRoot, preferredId = null) {
 }
 
 export function snapshotOauth(vm) {
-  const c = vm?.claude || {}
+  const c = vm?.codex || {}
   return {
     has_access: !!(c.has_access || c.access_token),
     has_refresh: !!(c.has_refresh || c.refresh_token),

@@ -1,4 +1,5 @@
 import { rushEnabled } from '../pool/codex-dispatch.mjs'
+import { weeklyCreditsAvailable } from '../pool/openai-quota-policy.mjs'
 import { applyResidentProtectionSample } from '../pool/resident-account-policy.mjs'
 /**
  * Codex slot metadata. Tokens stay in vms/<id>/codex-credentials.json.
@@ -7,7 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { atomicWriteJson, readJsonCached } from './vm-file.mjs'
 import { isCodexVm } from '../protocol/codex-route.mjs'
-import { buildCodexUsageView, extraToCodexSnapshot, hasSpendableCodexCredits } from '../protocol/codex-usage.mjs'
+import { buildCodexUsageView, extraToCodexSnapshot } from '../protocol/codex-usage.mjs'
 import { decodeJwtPayload, openaiClaimsFromIdToken, openaiIdentityFromOauthTokens } from '../oauth/openai-jwt.mjs'
 
 export { isCodexVm }
@@ -327,7 +328,7 @@ export function upsertCodexAccount(projectRoot, vmId, patch = {}, { replaceCrede
   return cur
 }
 
-export function persistCodexQuotaSnapshot(projectRoot, vmId, { extra, resetCredits, credits, planType, sample } = {}) {
+export function persistCodexQuotaSnapshot(projectRoot, vmId, { extra, resetCredits, credits, planType, sample, policy } = {}) {
   if (!projectRoot || !vmId) throw new Error('projectRoot and vmId required')
   const file = path.join(projectRoot, 'vms', `${vmId}.json`)
   let vm
@@ -347,14 +348,14 @@ export function persistCodexQuotaSnapshot(projectRoot, vmId, { extra, resetCredi
   if (credits) {
     vm.codex.credits = credits
     // A fresh read that credits are spendable supersedes an older park; the next 429 parks again.
-    if (!rushEnabled(vm) && hasSpendableCodexCredits(vm) && vm.codex.extra?.codex_limited_until) {
+    if (weeklyCreditsAvailable(vm, Date.now(), policy) && vm.codex.extra?.codex_limited_until) {
       vm.codex.extra = { ...vm.codex.extra }
       delete vm.codex.extra.codex_limited_until
     }
   }
   const plan = String(planType || '').trim()
   if (plan) vm.codex.plan_type = plan
-  if (sample) applyResidentProtectionSample(vm, sample, Date.now())
+  if (sample) applyResidentProtectionSample(vm, sample, Date.now(), policy)
   if (resetCredits === null) delete vm.codex.reset_credits
   else if (resetCredits && typeof resetCredits === 'object') {
     vm.codex.reset_credits = {

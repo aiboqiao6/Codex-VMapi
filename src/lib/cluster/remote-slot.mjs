@@ -34,7 +34,6 @@ import { proxyBlockedReason } from '../vm/proxy-policy.mjs'
 import { runtimeKind } from '../vm/runtime-kind.mjs'
 import { slotMemory, slotDockerCpus } from '../vm/machine-spec.mjs'
 import { logTelemetryContainerSkip, telemetryContainerSkip } from '../vm/docker-container.mjs'
-import { slotExecArgv, slotExecCmd } from '../vm/slot-exec.mjs'
 import {
   CODEX_SLOT_ROLE,
   containerName,
@@ -47,7 +46,6 @@ import {
   containerAction,
   createContainerRaw,
   createNetwork,
-  execDetached,
   imagePresent,
   inspectContainerOrNull,
   inspectNetworkOrNull,
@@ -69,15 +67,13 @@ import {
   startSlotImageBuild,
   vmNodeId,
 } from './placement.mjs'
-import { openSftp, readRemoteFileNoFollow, runRemote, shellQuote, writeRemoteFile } from './remote-fs.mjs'
+import { openSftp, runRemote, shellQuote, writeRemoteFile } from './remote-fs.mjs'
 import {
   pushSlotBinaries,
   pushSlotFiles,
-  reconcileSlotCredentials,
-  remoteSlotPath,
   removeRemoteSlotDir,
 } from './remote-slot-files.mjs'
-import { REMOTE_WORKER_BIN, slotImageSpec } from './slot-image.mjs'
+import { slotImageSpec } from './slot-image.mjs'
 
 /** Bump when the slot's mount layout changes; a running container with an older label is recreated. */
 const SLOT_LAYOUT = '3'
@@ -292,27 +288,6 @@ export async function migrateRemoteContainer(docker, name, body, { wasRunning, o
     if (wasRunning) await action(docker, name, 'start').catch(() => {})
     throw error
   }
-}
-
-/**
- * Layout 1 kept `.claude` inside the guest-writable home. Carry its credential into
- * the host-owned `claude/` mount once, unless the new location already has one.
- * Runs only after the container is removed, so the guest cannot race the checks;
- * a symlinked legacy `.claude` (pointing at a sibling slot) is skipped.
- */
-async function migrateClaudeDir(session, vm, remoteDir) {
-  const cred = 'cli-home/.claude/credentials.json'
-  const dest = `${remoteDir}/${remoteSlotPath(cred)}`
-  if (await readRemoteFileNoFollow(session.client, dest)) return
-  const legacy = `${remoteDir}/cli-home/.claude`
-  const isRealDir = await runRemote(session.client, `[ -d ${shellQuote(legacy)} ] && [ ! -L ${shellQuote(legacy)} ]`)
-    .then(() => true)
-    .catch(() => false)
-  if (!isRealDir) return
-  const old = await readRemoteFileNoFollow(session.client, `${remoteDir}/${cred}`).catch(() => null)
-  if (!old?.length) return
-  const owner = session.host.uid === 0 ? remoteSlotOwner(session.host, vm) : null
-  await writeRemoteFile(await openSftp(session.client), dest, old, { mode: 0o600, owner })
 }
 
 /** iptables plan → one shell script; mirrors egress.mjs applyIptables (-N tolerant, -C guards the next row). */
@@ -613,7 +588,6 @@ export function slotContainerBody(vm, { image, network, remoteDir, user, routing
     WorkingDir: '/home/kincli',
     Env: [
       'HOME=/home/kincli',
-      'CLAUDE_CONFIG_DIR=/home/kincli/.claude',
       `TZ=${vm.timezone}`,
       `LANG=${vm.locale}`,
       `KIN_VM_ID=${vm.id}`,
@@ -635,8 +609,6 @@ export function slotContainerBody(vm, { image, network, remoteDir, user, routing
     HostConfig: {
       Binds: [
         `${remoteDir}/cli-home:/home/kincli`,
-        // Nested mount: the guest cannot replace ~/.claude with a symlink the host would follow.
-        `${remoteDir}/claude:/home/kincli/.claude`,
         `${remoteDir}/run:/run/kin`,
         `${remoteDir}/machine-id:/etc/machine-id:ro`,
         `${remoteDir}/machine-id:/var/lib/dbus/machine-id:ro`,
@@ -712,7 +684,7 @@ async function ensureNodeSlotImage(session, nodeId, projectRoot, kernel, runtime
 }
 
 /**
- * Current control-plane payload (kernel, cli-node, cc-node, kin-worker telemetry)
+ * Current control-plane payload (kernel, cli-node)
  * as a slot image on this node. Same bytes local slots bind-mount; a node only
  * sees them after the content-hashed image exists and the container is recreated.
  */
@@ -786,16 +758,6 @@ export async function refreshClusterSlotPayloads(
   for (const vm of vms || []) {
     // Codex inference is the host Codex kernel. The slot has no cli-node or Go telemetry.
     if (isCodexVm(vm)) continue
-    if (resolveKernelDataplane(vm, routing || {}) === 'crag' || vm?.dataplane === 'crag') {
-      items.push({
-        id: vm.id,
-        ok: false,
-        code: 'remote_unsupported',
-        error: 'crag 数据面暂不支持集群节点',
-        kernel_changed: false,
-      })
-      continue
-    }
     const nodeId = vmNodeId(vm)
     const kernel = vm.kernel && OS_CATALOG[vm.kernel] ? vm.kernel : 'ubuntu-24.04'
     const kind = runtimeKind(vm)
@@ -821,9 +783,6 @@ export async function refreshClusterSlotPayloads(
 }
 
 async function prepare(vm, projectRoot, routing) {
-  if (resolveKernelDataplane(vm, routing || {}) === 'crag') {
-    return { fail: { ok: false, code: 'remote_unsupported', error: 'crag 数据面暂不支持集群节点' } }
-  }
   vm.kernel = vm.kernel && OS_CATALOG[vm.kernel] ? vm.kernel : 'ubuntu-24.04'
   vm.timezone = normalizeTimezone(vm.timezone)
   vm.locale = vm.locale || STANDARD_LOCALE
@@ -866,17 +825,6 @@ export function codexRoleMatches(info, vm) {
   return isCodexVm(vm) ? role === CODEX_SLOT_ROLE : role !== CODEX_SLOT_ROLE
 }
 
-async function startRemoteTelemetry(docker, vm, name) {
-  const target = { ...vm, runtime: { ...(vm.runtime || {}), container: name, type: runtimeKind(vm) } }
-  const worker = REMOTE_WORKER_BIN
-  const { Cmd, User } = slotExecCmd(target, [worker, 'telemetry', '--config', '/run/kin/worker.json'], {
-    detach: true,
-  })
-  await execDetached(docker, name, Cmd, { user: User }).catch(() => {})
-}
-
-
-
 /** Remote twin of startVmRuntime. Running + same image/network is left alone (Node restart must not bounce slots). */
 export async function startRemoteSlot(vm, projectRoot, { recreate = false, routing } = {}) {
   try {
@@ -884,7 +832,7 @@ export async function startRemoteSlot(vm, projectRoot, { recreate = false, routi
     const p = await prepare(vm, projectRoot, routing)
     if (p.fail) return p.fail
     const { nodeId, session, image, egressImage, user, remoteDir, slotDir } = p
-        let accel = vm.runtime?.accel
+    let accel = vm.runtime?.accel
     
     const binaries =
       typeof pushSlotBinaries === 'function' ? await pushSlotBinaries(vm, projectRoot, session) : { digest: '' }
@@ -918,7 +866,6 @@ export async function startRemoteSlot(vm, projectRoot, { recreate = false, routi
       accel,
     }
     if (matches && existing.State?.Running) {
-      await reconcileSlotCredentials(vm, slotDir, session)
       applyRuntime(vm, { ...common, info: existing })
       return { ok: true, action: 'already-running', runtime: vm.runtime }
     }
@@ -931,9 +878,7 @@ export async function startRemoteSlot(vm, projectRoot, { recreate = false, routi
     writeWorkerFiles(vm, projectRoot, { transparent: true, routing })
     ensureGuestMachineIdFile(projectRoot, vm)
     await pushSlotFiles(vm, slotDir, ['run', 'seed'], session)
-    if (!existing) await migrateClaudeDir(session, vm, remoteDir)
     
-    await reconcileSlotCredentials(vm, slotDir, session)
     if (previousNetwork && previousNetwork !== eg.network) await releaseRemoteEgress(session, previousNetwork)
     let action = 'started'
     if (!existing) {
@@ -946,7 +891,6 @@ export async function startRemoteSlot(vm, projectRoot, { recreate = false, routi
     }
     await containerAction(session.docker, name, 'start')
     
-    await startRemoteTelemetry(session.docker, vm, name)
     applyRuntime(vm, { ...common, info: await inspectContainerOrNull(session.docker, name) })
     return { ok: true, action, runtime: vm.runtime }
   } catch (err) {
@@ -983,13 +927,11 @@ export async function reloadRemoteSlot(vm, projectRoot, { routing } = {}) {
     const relays = await clusterManager().ensureSlotRelays(nodeId, vm.id)
     writeWorkerFiles(vm, projectRoot, { transparent: true, routing })
     await pushSlotFiles(vm, slotDir, ['run', 'seed'], session)
-    await reconcileSlotCredentials(vm, slotDir, session)
     const running = !!existing.State?.Running
     {
       await containerAction(session.docker, name, running ? 'restart' : 'start')
       
     }
-    await startRemoteTelemetry(session.docker, vm, name)
     applyRuntime(vm, {
       nodeId,
       name,
@@ -1059,7 +1001,7 @@ export async function migrateRemoteServiceContainers(vm, projectRoot) {
   }
 }
 
-export async function restartRemoteServices(vm, projectRoot, { telemetryEnabled } = {}) {
+export async function restartRemoteServices(vm, projectRoot) {
   try {
     const session = await nodeSession(vmNodeId(vm))
     const remoteDir = remoteSlotDir(session.host, vm.id)
@@ -1073,13 +1015,6 @@ export async function restartRemoteServices(vm, projectRoot, { telemetryEnabled 
     const migration = await migrateRemoteServiceContainers(vm, projectRoot)
     if (!migration.ok) return migration
     await pushSlotFiles(vm, slotDir, ['run', 'seed'], session)
-    const target = { ...vm, runtime: { ...(vm.runtime || {}), container: name, type: runtimeKind(vm) } }
-    const stop = 'pkill -TERM -x kin-worker 2>/dev/null || true'
-    await execDetached(session.docker, name, slotExecCmd(target, ['sh', '-c', stop]).Cmd, {
-      user: slotExecCmd(target, ['sh', '-c', stop]).User,
-    })
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    if (telemetryEnabled === true) await startRemoteTelemetry(session.docker, vm, name)
     const image = slotImageSpec(projectRoot, vm.kernel || 'ubuntu-24.04')
     const egress = await ensureRemoteEgress(session, vm, {
       imageRef: image.ref,
@@ -1088,7 +1023,7 @@ export async function restartRemoteServices(vm, projectRoot, { telemetryEnabled 
     if (!egress.ok) return { ok: false, error: egress.error, code: egress.code || 'egress_update_failed' }
     return {
       ok: true,
-      action: telemetryEnabled === true ? 'restarted' : 'stopped',
+      action: 'restarted',
       remote_dir: remoteDir,
       binary_digest: migration.binary_digest,
       migration: migration.migrated,

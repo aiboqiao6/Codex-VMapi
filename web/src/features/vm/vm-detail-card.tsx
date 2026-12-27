@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 import { compactEmail, isCodexVm, slotNameLabel } from '@/lib/vm-kind'
 import {
   accountStatus,
-  claudeTier,
+  accountPlan,
   credExpiry,
   poolStatus,
   restrictionCopy,
@@ -56,7 +56,7 @@ function CardBody({ vm, accounts }: { vm: Vm; accounts?: UsageAccountRow[] }) {
   const week = vmWeekOutcome(vm, accounts)
   const codex = isCodexVm(vm)
   const credType = credTypeOf(vm)
-  const tier = claudeTier(vm)
+  const tier = accountPlan(vm)
   const blocked = refreshBlockedReason(vm)
   const restricted = restrictionTitle(vm)
   const inflight = Number(vm.inflight) || 0

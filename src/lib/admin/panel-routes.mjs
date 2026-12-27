@@ -43,9 +43,8 @@ import {
 import { RefusalGuardsRepo } from '../db/repos/refusal-guards-repo.mjs'
 import { RefusalDeviceBlocksRepo } from '../db/repos/refusal-device-blocks-repo.mjs'
 import { SettingsRepo } from '../db/repos/settings-repo.mjs'
-import { parseCodexImportPayload, upsertCodexAccount, readCodexAccounts } from '../vm/codex-slot.mjs'
+import { parseCodexImportPayload, upsertCodexAccount } from '../vm/codex-slot.mjs'
 
-import { persistSlotAuthScheme } from '../oauth/oauth-credentials.mjs'
 import { invalidateLiveCredentialCache } from './panel-live-credentials.mjs'
 import { ensureCodexKernel, stopCodexKernel } from '../transport/codex-kernel-supervisor.mjs'
 import { manageCodexAccountContainer } from '../vm/codex-account-container.mjs'
@@ -62,7 +61,7 @@ import { runVmTestChat, resolveTestModels, syncCodexCatalog } from './vm-test-ch
 import { VmTestScheduleError } from './vm-test-schedule.mjs'
 import { clearAccountLoginGuard, observeAccountFailure, requestAccountReview } from './account-health-monitor.mjs'
 import { AccountTestBatch } from './account-test-batch.mjs'
-import { consoleSettings, validateConsoleSettingsPatch } from '../core/console-settings.mjs'
+import { validateConsoleSettingsPatch } from '../core/console-settings.mjs'
 import { validateGatewaySettingsPatch } from '../core/gateway-settings.mjs'
 import { readDockerHardware, applyDockerHardware, validateDockerHardware } from '../vm/docker-hardware.mjs'
 import { readCatalogSync, syncGptCatalog } from './catalog-monitor.mjs'
@@ -150,7 +149,6 @@ import {
   SESSION_SLOT_MIN,
   validateInferenceRoutingPatch,
 } from '../vm/slot-engine.mjs'
-import { validateTelemetryRoutingPatch } from '../vm/worker-telemetry.mjs'
 import { makeError, ErrorType, ErrorCode } from '../core/errors.mjs'
 import * as panel from './panel-api.mjs'
 import { GATEWAY_CAPABILITIES } from '../vm/execution-context.mjs'
@@ -165,9 +163,8 @@ import {
   startHostUpgrade,
 } from './release.mjs'
 import { clearActiveVmFromDb, removeVmFromDb } from '../vm/vm-db-sync.mjs'
-import { normalizeCredentialMode } from '../oauth/credential-mode.mjs'
 import { reloadActiveVm } from '../core/config.mjs'
-import { OS_CATALOG, kernelForIndex, nextNumericIndex, padVm, STANDARD_LOCALE } from '../vm/vm-runtime.mjs'
+import { OS_CATALOG, nextNumericIndex, padVm, STANDARD_LOCALE } from '../vm/vm-runtime.mjs'
 import {
   startSlotReady,
   reloadSlotReady,
@@ -181,11 +178,9 @@ import { recreateVmFiles, seedFreshCliHome } from '../vm/vm-recreate.mjs'
 import { installNativeAccountRelease } from '../transport/codex-native-release.mjs'
 import { diagnoseSlotServices, powerOnSlot, recoverSlot } from '../vm/slot-recovery.mjs'
 import { commitVmPackage, exportVmPackage, parseVmPackage } from '../vm/vm-package.mjs'
-import { preflightNode } from '../cluster/placement.mjs'
 import { normalizeVmConfig, resolveMachineSpec, validateVmConfigPatch } from '../vm/machine-spec.mjs'
 import { raiseDockerSlotMemory } from '../vm/docker-slot-memory.mjs'
-import { codexKernelTracked } from '../transport/codex-kernel-supervisor.mjs'
-import { hostProxyUrlForVm, slotHost } from '../vm/slot-host.mjs'
+import { slotHost } from '../vm/slot-host.mjs'
 import { syncIpv6ProxyEgress } from '../vm/proxy-policy-runtime.mjs'
 import { proxyBlockedReason } from '../vm/proxy-policy.mjs'
 import {
@@ -200,8 +195,6 @@ import {
   dnsUpstreamChain,
 } from '../vm/egress.mjs'
 import { collectSlotIdentity } from '../vm/guest-identity.mjs'
-import { personaPreviewVars } from '../identity/crs-persona.mjs'
-import { buildOutboundProfile } from './outbound-profile.mjs'
 import {
   applyGeneratedFingerprint,
   SLOT_LOCALES,
@@ -215,7 +208,7 @@ import { refreshClusterSlotPayloads } from '../cluster/remote-slot.mjs'
 import { readRawBody as defaultReadRawBody } from '../http/respond.mjs'
 import { corsHeadersForRequest } from '../http/cors.mjs'
 import { restartRustKernel, writeKernelConfig } from '../transport/rust-kernel-supervisor.mjs'
-import { rustKernelHealth, toPublicKernelHealth } from '../transport/rust-kernel-client.mjs'
+import { toPublicKernelHealth } from '../transport/rust-kernel-client.mjs'
 import { codexKernelHealth } from '../transport/codex-kernel-client.mjs'
 import { setManualScheduleWins } from '../pool/schedule-policy.mjs'
 import { mergeNotifyConfig, publicNotifyConfig, publicRoutingNotify, sendNotifyTest } from './notify.mjs'
@@ -611,7 +604,6 @@ export function createPanelHandler(ctx) {
   const readBody = async (...args) => {
     const body = await ctx.readBody(...args)
     if (body && typeof body === 'object' && !Array.isArray(body)) {
-      // Platform validation belongs to each route, including restored Claude accounts.
     }
     return body
   }
@@ -645,7 +637,6 @@ export function createPanelHandler(ctx) {
   const initPoolRuntime = (...args) => ctx.initPoolRuntime(...args)
   const poolSchedulerConfig = (...args) => ctx.poolSchedulerConfig(...args)
   const requireSlotProxy = (...args) => ctx.requireSlotProxy(...args)
-  const refreshWorkerCredentialForVm = (...args) => ctx.refreshWorkerCredentialForVm(...args)
   const fetchWorkerModels = (...args) => ctx.fetchWorkerModels(...args)
   function restoreSchedulableIfReady(vmId) {
     const vm = getVm(cfg.paths.project, vmId)
@@ -980,10 +971,10 @@ export function createPanelHandler(ctx) {
     reloadActiveVm(cfg)
     const vm = getVm(cfg.paths.project, id)
     accountQuota.ensure({
-      account_id: vm?.account_uuid || vm?.claude?.account_uuid || id,
+      account_id: vm?.account_uuid || id,
       vm_id: id,
-      email: vm?.email || vm?.codex?.email || vm?.claude?.email || null,
-      type: normalizeCredentialMode(vm?.claude?.mode),
+      email: vm?.email || vm?.codex?.email || null,
+      type: 'oauth',
       max_concurrency: vm?.policy?.maxConcurrency || 2,
       max_rpm: vm?.policy?.maxRpm ?? 0,
     })
@@ -1000,7 +991,7 @@ export function createPanelHandler(ctx) {
     if (!vm) return null
     return {
       vmId: id,
-      accountId: vm.claude?.account_uuid || id,
+      accountId: id,
       vm,
       homeDir: path.join(cfg.paths.project, 'vms', id, 'cli-home'),
       vmPath: path.join(cfg.paths.project, 'vms', `${id}.json`),
@@ -1032,10 +1023,6 @@ export function createPanelHandler(ctx) {
       if (patch.inference_engine) desired.inference_engine = patch.inference_engine
       else delete desired.inference_engine
     }
-    if (Object.prototype.hasOwnProperty.call(patch, 'persona_preset')) {
-      if (patch.persona_preset) desired.persona_preset = patch.persona_preset
-      else delete desired.persona_preset
-    }
     if (Object.prototype.hasOwnProperty.call(patch, 'dataplane')) {
       if (patch.dataplane) desired.dataplane = patch.dataplane
       else delete desired.dataplane
@@ -1063,7 +1050,7 @@ export function createPanelHandler(ctx) {
       if (!saved) return { ok: false, id, code: 'vm_not_found', error: 'vm not found' }
       if (
         !isCodexVm(saved) &&
-        (Object.prototype.hasOwnProperty.call(patch, 'persona_preset') || previousDataplane !== targetDataplane)
+        previousDataplane !== targetDataplane
       ) {
         if (previousDataplane !== targetDataplane) {
           const laid = materializeSlotDataplane(cfg.paths.project, saved, targetDataplane || 'wrap')
@@ -1125,7 +1112,6 @@ export function createPanelHandler(ctx) {
   function restoreRoutingRuntime(previous) {
     ctx.routingConfig = previous
     setManualScheduleWins(ctx.routingConfig.pool?.manual_schedule_wins)
-    ctx.healthMonitor?.setConfig(ctx.routingConfig.health_probe)
     ctx.usageProbeMonitor?.setConfig(ctx.routingConfig.usage_probe)
     ctx.notifyMonitor?.setConfig(ctx.routingConfig.notify)
     if (ctx.routingConfig.logging) {
@@ -1168,11 +1154,11 @@ export function createPanelHandler(ctx) {
     const vmId = id || getActiveVmId(cfg.paths.project)
     const exec = workerExecForVm(vmId)
     if (!exec) return { ok: false, vm_id: vmId, error: 'vm_not_found' }
-    const health = await rustKernelHealth(exec)
+    const health = await codexKernelHealth(exec)
     return {
       ok: !!health.ok,
       vm_id: vmId,
-      refresh_owner: 'go-slot-worker',
+      refresh_owner: 'official_codex_client',
       proxy_required: true,
       worker: health,
       credential: health.credential || null,
@@ -1487,7 +1473,7 @@ export function createPanelHandler(ctx) {
         } else if (reason === 'manual') {
           patch = { manual_cooldown: { reason, until: null } }
         } else if (reason === 'protection') {
-          return json(res, 400, { ok: false, error: { message: '新登录或重新登录后保护三小时。5h 用量达 70% 时，重置后冷却整个下一窗口' } })
+          return json(res, 400, { ok: false, error: { message: '登录后或 5 小时额度重置后暂停调度。可在设置 → 额度保护中调整。' } })
         } else if (reason === 'degraded') {
           if (accountHealthOf(vm)?.status === 'login_required')
             return json(res, 409, { ok: false, error: { message: '账号需要重新登录' } })
@@ -1672,7 +1658,7 @@ export function createPanelHandler(ctx) {
       if (req.method === 'POST' && p === '/api/panel/api-keys') {
         const body = await readBody(req, 8192).catch(() => ({}))
         const ident = panelIdentity(req)
-        if (body?.vm_pool_id || isApiCategory(body?.category) || body?.group_type === 'anthropic')
+        if (body?.vm_pool_id || isApiCategory(body?.category) || (body?.group_type && !['openai', 'all'].includes(body.group_type)))
           return json(res, 410, { ok: false, error: { code: 'feature_retired', message: '此密钥类别或账号池已停用' } })
         const input = normalizePanelApiKeyInput(body, req)
         try {
@@ -2176,7 +2162,7 @@ export function createPanelHandler(ctx) {
         if (!parsed.ok || !parsed.value) {
           return json(res, 400, {
             ok: false,
-            error: { code: 'invalid_dataplane', message: parsed.error || 'dataplane must be wrap, cc, or crag' },
+            error: { code: 'invalid_dataplane', message: parsed.error || 'dataplane must be wrap' },
           })
         }
         const targets = parseSlotPolicyTargets({
@@ -2577,7 +2563,6 @@ export function createPanelHandler(ctx) {
         const hasSessionSlots = body && Object.prototype.hasOwnProperty.call(body, 'session_slots')
         const hasQuotaOverride = body && Object.prototype.hasOwnProperty.call(body, 'quota_override')
         const hasModels = body && Object.prototype.hasOwnProperty.call(body, 'allowed_models')
-        const hasAuthScheme = body && (body.auth_scheme != null || body.authScheme != null)
         const hasScheduleLevel = body && Object.prototype.hasOwnProperty.call(body, 'schedule_level')
         const hasAccountTesting = body && Object.prototype.hasOwnProperty.call(body, 'account_testing_enabled')
         const hasRuntimeType = body && Object.prototype.hasOwnProperty.call(body, 'runtime_type')
@@ -2596,8 +2581,7 @@ export function createPanelHandler(ctx) {
         const followProxyTz = body?.timezone_follow_proxy === true || body?.timezoneFollowProxy === true
         const hasSlotPolicy =
           body &&
-          (Object.prototype.hasOwnProperty.call(body, 'inference_engine') ||
-            Object.prototype.hasOwnProperty.call(body, 'persona_preset'))
+          Object.prototype.hasOwnProperty.call(body, 'inference_engine')
         if (
           !hasConcurrency &&
           !hasRpm &&
@@ -2607,7 +2591,6 @@ export function createPanelHandler(ctx) {
           !hasMaxSessions &&
           !hasQuotaOverride &&
           !hasModels &&
-          !hasAuthScheme &&
           !hasSlotPolicy &&
           !hasScheduleLevel &&
           !hasAccountTesting &&
@@ -2622,7 +2605,7 @@ export function createPanelHandler(ctx) {
             ok: false,
             error: {
               message:
-                'max_concurrency, max_rpm, max_sessions, session_slots, quota_override, allowed_models, auth_scheme, inference_engine, persona_preset, schedule_level, active_hours, timezone, weight, machine.memory or timezone_follow_proxy required',
+                'max_concurrency, max_rpm, max_sessions, session_slots, quota_override, allowed_models, inference_engine, schedule_level, active_hours, timezone, weight, machine.memory or timezone_follow_proxy required',
             },
           })
         }
@@ -2660,7 +2643,7 @@ export function createPanelHandler(ctx) {
           if (isCodexVm(currentVm)) {
             return json(res, 400, {
               ok: false,
-              error: { code: 'gpt_quota_override_forbidden', message: 'GPT slots do not use Claude quota tiers' },
+              error: { code: 'gpt_quota_override_forbidden', message: 'Use Codex quota protection settings' },
             })
           }
         }
@@ -2673,10 +2656,9 @@ export function createPanelHandler(ctx) {
         if (hasMaxSessions && !isCodexVm(currentVm)) {
           return json(res, 400, {
             ok: false,
-            error: { code: 'claude_max_sessions_forbidden', message: 'Claude 槽不使用 OpenAI 会话容量上限' },
+            error: { code: 'unsupported_platform', message: '仅支持 Codex 账号' },
           })
         }
-        if (hasAuthScheme && hostUnsupported(res, currentVm, 'auth_scheme')) return
         if (
           hasSlotPolicy &&
           Object.prototype.hasOwnProperty.call(body, 'inference_engine') &&
@@ -2790,10 +2772,6 @@ export function createPanelHandler(ctx) {
         if (hasModels) {
           const parsed = parseAllowedModelsPatch(body.allowed_models, { vm: currentVm })
           const vm = persistAllowedModels(cfg.paths.project, id, parsed.value)
-          if (!vm) return json(res, 404, { ok: false, error: { message: 'vm not found' } })
-        }
-        if (hasAuthScheme) {
-          const vm = persistSlotAuthScheme(cfg.paths.project, id, body.auth_scheme || body.authScheme)
           if (!vm) return json(res, 404, { ok: false, error: { message: 'vm not found' } })
         }
         let slotPolicyResult = null
@@ -3083,7 +3061,7 @@ export function createPanelHandler(ctx) {
         const currentVm = getVm(cfg.paths.project, id)
         const credentialFailure =
           /oauth_revoked|oauth_invalid_grant|invalid_grant|refresh_token_missing|token has been revoked/i.test(
-            `${currentVm?.claude?.refresh_error || ''} ${currentVm?.schedule_disabled_reason || ''}`,
+            `${currentVm?.refresh_error || ''} ${currentVm?.schedule_disabled_reason || ''}`,
           )
         if (body.schedulable && credentialFailure) {
           return json(res, 409, {
@@ -3117,7 +3095,7 @@ export function createPanelHandler(ctx) {
         const codex = vm && isCodexVm(vm)
         const lostLogin = vm && (accountHealthOf(vm)?.status === 'login_required' ||
           /oauth_revoked|invalid_grant|refresh_token_missing|token has been revoked/i.test(
-            String(vm.schedule_disabled_reason || '') + ' ' + String(vm.claude?.refresh_error || '')))
+            String(vm.schedule_disabled_reason || '') + ' ' + String(vm.refresh_error || '')))
         if (vm && !lostLogin) {
           const now = Date.now()
           const limited = /429|rate_limit/.test(vm.manual_cooldown?.reason || '') && vm.manual_cooldown.until > now
@@ -3160,7 +3138,6 @@ export function createPanelHandler(ctx) {
         }
         return json(res, 200, result)
       }
-      // POST /api/panel/vms/:id/circuit/reset — close a tripped Claude unit circuit
       if (req.method === 'POST' && /^\/api\/panel\/vms\/[^/]+\/circuit\/reset$/.test(p)) {
         const id = decodeURIComponent(p.split('/')[4])
         const result = panel.resetVmCircuit({ cfg, poolScheduler: ctx.poolScheduler, id })
@@ -3201,7 +3178,7 @@ export function createPanelHandler(ctx) {
             return json(res, 409, { ok: false, error: { code: 'vm_record_invalid', message: '账号记录无效' } })
           }
           const host = slotHost(vm)
-          const native = host.kind === 'local' && (usesOfficialNativeCodex(vm) || vm.claude_backend === 'original_cli')
+          const native = host.kind === 'local' && usesOfficialNativeCodex(vm)
           try {
             const gone = native
               ? await manageCodexAccountContainer('remove', vm, { force: true, projectRoot: cfg.paths.project })
@@ -3397,8 +3374,6 @@ export function createPanelHandler(ctx) {
           for (const file of [
             path.join(slotDir, 'codex-credentials.json'),
             path.join(slotDir, 'cli-home', '.codex', 'auth.json'),
-            path.join(slotDir, 'cli-home', '.claude', 'credentials.json'),
-            path.join(slotDir, 'cli-home', '.claude', '.credentials.json'),
           ]) {
             try {
               if (fs.existsSync(file)) {
@@ -3414,7 +3389,6 @@ export function createPanelHandler(ctx) {
               record.org_uuid = null
               record.expires_at = null
               record.codex = {}
-              record.claude = {}
               record.worker_credential = null
               record.refresh_status = null
               record.refresh_error = null
@@ -3716,7 +3690,10 @@ export function createPanelHandler(ctx) {
           vm.origin = VM_ORIGIN.platform
         }
         if (nodeId) vm.node_id = nodeId
-        stampVmKind(vm, body)
+        const accountKind = body.platform || body.family || body.kind || body.credential_kind ? body : { platform: 'openai' }
+        if (!isCodexVm(accountKind))
+          return json(res, 400, { ok: false, error: { code: 'unsupported_platform', message: '仅支持 Codex 账号' } })
+        stampVmKind(vm, accountKind)
         vm.codex_backend = 'official_native'
         vm.native_handoff_required = false
         const openaiPolicy = normalizeOpenAIQuotaPolicy(ctx.routingConfig?.codex?.quota)
@@ -3736,7 +3713,7 @@ export function createPanelHandler(ctx) {
         const validInteger = (value, min, max) =>
           typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= min && value <= max
         const invalidCreate = (value, min, max) => value !== null && !validInteger(value, min, max)
-        if (isCodexVm(vm)) {
+        {
           if (
             (explicitConcurrency && invalidCreate(rawConcurrency, 1, 256)) ||
             (explicitRpm && invalidCreate(rawRpm, 0, 1e6)) ||
@@ -3757,26 +3734,6 @@ export function createPanelHandler(ctx) {
           vm.policy.rpmOverride = explicitRpm && rawRpm !== null
           vm.policy.maxSessions = explicitSessions && rawSessions !== null ? rawSessions : openaiPolicy.max_sessions
           vm.policy.sessionsOverride = explicitSessions && rawSessions !== null
-        } else {
-          if (
-            (explicitConcurrency && invalidCreate(rawConcurrency, 0, 256)) ||
-            (explicitRpm && invalidCreate(rawRpm, 0, 1e6)) ||
-            explicitSessions
-          ) {
-            return json(res, 400, {
-              ok: false,
-              error: {
-                code: 'invalid_create_schedule',
-                message: 'Claude scheduling values are invalid or unsupported',
-              },
-            })
-          }
-          vm.policy.maxConcurrency = explicitConcurrency
-            ? rawConcurrency
-            : Number(ctx.routingConfig?.concurrency?.default_max_per_account ?? 2)
-          vm.policy.concurrencyOverride = explicitConcurrency
-          vm.policy.maxRpm = explicitRpm ? rawRpm : Number(ctx.routingConfig?.concurrency?.default_max_rpm ?? 0)
-          vm.policy.rpmOverride = explicitRpm
         }
         if (
           customHardware &&
@@ -4020,24 +3977,6 @@ export function createPanelHandler(ctx) {
         }
       }
 
-      if (req.method === 'POST' && /^\/api\/panel\/vms\/[^/]+\/oauth\/to-setup-token$/.test(p)) {
-        const id = p.split('/')[4]
-        const vmPath = path.join(cfg.paths.project, 'vms', `${id}.json`)
-        if (!fs.existsSync(vmPath)) {
-          return json(res, 404, { ok: false, error: { code: 'vm_not_found', message: 'VM not found' } })
-        }
-        const existing = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
-        existing.id = existing.id || id
-
-        return json(res, 409, {
-          ok: false,
-          error: {
-            code: 'credential_kind_mismatch',
-            message: 'Codex 槽不能转为 Claude Setup Token',
-          },
-        })
-      }
-
       if (req.method === 'POST' && /^\/api\/panel\/vms\/[^/]+\/oauth\/refresh$/.test(p)) {
         const id = p.split('/')[4]
         const vmPath = path.join(cfg.paths.project, 'vms', `${id}.json`)
@@ -4084,29 +4023,6 @@ export function createPanelHandler(ctx) {
         const force = body?.force ?? true
         const result = await panel.buildProbeAll({ cfg, accountQuota, hop, force })
         return json(res, 200, result)
-      }
-      if (req.method === 'GET' && p === '/api/panel/health-probe') {
-        return json(
-          res,
-          200,
-          panel.ok({
-            config: ctx.healthMonitor?.getConfig?.() || ctx.routingConfig.health_probe,
-            snapshot: ctx.healthMonitor?.getSnapshot?.() || null,
-            snapshots: ctx.healthMonitor?.getSnapshots?.() || null,
-          }),
-        )
-      }
-      if (req.method === 'POST' && p === '/api/panel/health-probe') {
-        const snapshot = await ctx.healthMonitor.runRealProbe()
-        return json(
-          res,
-          200,
-          panel.ok({
-            config: ctx.healthMonitor.getConfig(),
-            snapshot,
-            snapshots: ctx.healthMonitor.getSnapshots?.() || null,
-          }),
-        )
       }
       if (req.method === 'GET' && p === '/api/panel/usage-probe') {
         return json(
@@ -4262,15 +4178,6 @@ export function createPanelHandler(ctx) {
       if (req.method === 'GET' && p === '/api/panel/routing') {
         return json(res, 200, panel.buildRouting({ routingConfig: ctx.routingConfig, stickyRouter }))
       }
-      // GET /api/panel/outbound-profile — read-only outbound reference for the global preset
-      if (req.method === 'GET' && p === '/api/panel/outbound-profile') {
-        return json(res, 200, panel.ok({ profile: buildOutboundProfile(ctx.routingConfig || {}) }))
-      }
-      // GET /api/panel/persona/preview-vars?timezone= — real template constants for the system prompt preview
-      if (req.method === 'GET' && p === '/api/panel/persona/preview-vars') {
-        const timezone = validTimezone(url.searchParams.get('timezone')) || 'UTC'
-        return json(res, 200, panel.ok({ vars: personaPreviewVars({ timezone }) }))
-      }
       // PUT /api/panel/routing
       if (req.method === 'PUT' && p === '/api/panel/routing') {
         const body = await readBody(req, cfg.limits.max_body_bytes)
@@ -4304,19 +4211,17 @@ export function createPanelHandler(ctx) {
             })
           }
         }
-        const personaProblems = [
-          ...panel.validatePersonaRoutingPatch(body),
+        const inferenceProblems = [
           ...validateInferenceRoutingPatch(body),
-          ...validateTelemetryRoutingPatch(body),
         ]
-        if (personaProblems.length) {
+        if (inferenceProblems.length) {
           return json(res, 400, {
             ok: false,
             error: {
               type: 'invalid_request_error',
-              code: 'invalid_persona_template',
-              message: personaProblems.join('；'),
-              problems: personaProblems,
+              code: 'invalid_inference_settings',
+              message: inferenceProblems.join('；'),
+              problems: inferenceProblems,
             },
           })
         }
@@ -5075,38 +4980,6 @@ export function createPanelHandler(ctx) {
       if (!requireAuth(req, res)) return
       return json(res, 200, await oauthStatusWithWorker())
     }
-    if (req.method === 'POST' && p === '/admin/vm/oauth/refresh') {
-      if (!requireAuth(req, res)) return
-      const body = await readBody(req, 4096).catch(() => ({}))
-      const id = String(body.vm_id || getActiveVmId(cfg.paths.project) || '').trim()
-      const vmPath = path.join(cfg.paths.project, 'vms', `${id}.json`)
-      if (!id || !fs.existsSync(vmPath)) {
-        return json(res, 404, { ok: false, error: { code: 'vm_not_found', message: 'VM not found' } })
-      }
-      const data = await refreshWorkerCredentialForVm({
-        vmId: id,
-        vmPath,
-        homeDir: path.join(cfg.paths.project, 'vms', id, 'cli-home'),
-        vm: getVm(cfg.paths.project, id),
-        force: true,
-      })
-      return json(res, data.ok ? 200 : 502, data)
-    }
-
-    // Claude CLI inference/update was removed; workers are built and deployed separately.
-    if (req.method === 'GET' && p === '/admin/vm/claude-code/version') {
-      if (!requireAuth(req, res)) return
-      return json(res, 410, {
-        error: { code: 'claude_cli_removed', message: 'Claude CLI runtime was replaced by the Go slot worker' },
-      })
-    }
-    if (req.method === 'POST' && p === '/admin/vm/claude-code/update') {
-      if (!requireAuth(req, res)) return
-      return json(res, 410, {
-        error: { code: 'claude_cli_removed', message: 'Build and roll out the Go slot worker instead' },
-      })
-    }
-
     return false
   }
 }

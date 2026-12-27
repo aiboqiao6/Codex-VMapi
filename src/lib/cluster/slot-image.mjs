@@ -1,7 +1,6 @@
 /**
  * Self-contained slot image for cluster nodes: the kin-os guest image plus every
- * slot service baked in (kin-kernel + glibc shim, cli-node, cc-node, kin-worker
- * for oauth/telemetry, kin-egress, kin-codex-kernel). A remote node never
+ * slot service baked in (kin-kernel + glibc shim, cli-node, kin-egress, kin-codex-kernel). A remote node never
  * bind-mounts binaries from the control plane; it only receives per-slot config.
  *
  * The tag carries a content hash of the payload: a rebuilt cli-node with the
@@ -29,7 +28,6 @@ import { ClusterError } from './ssh-link.mjs'
 import { tarStream } from './tar.mjs'
 
 // Service binaries are supplied by the persistent per-slot slot-bin mount.
-export const REMOTE_WORKER_BIN = '/opt/kin-live/kin-worker'
 
 function binOr(envKey, fallback) {
   const env = String(process.env[envKey] || '').trim()
@@ -65,7 +63,7 @@ export function slotPayload(projectRoot) {
     { name: 'opt/kin/kin-kernel', body: Buffer.from(wrapKernelWrapperScript()), mode: 0o755 },
     { name: 'opt/kin/kin-kernel.bin', src: kernel.path, mode: 0o755 },
   ]
-  for (const bin of ['cli-node', 'cc-node']) {
+  for (const bin of ['cli-node']) {
     const src = path.join(wrapDir, bin)
     requireElf(src, bin)
     files.push({ name: `opt/kin/${bin}`, src, mode: 0o755 })
@@ -78,9 +76,6 @@ export function slotPayload(projectRoot) {
     }
   }
   // Remote nodes require amd64 payloads, even when this control plane runs ARM64.
-  const worker = binOr('KIN_CLUSTER_WORKER_BIN', binOr('KIN_WORKER_BIN', path.join(projectRoot, 'bin', 'kin-worker')))
-  requireElf(worker, 'kin-worker')
-  files.push({ name: 'usr/local/bin/kin-worker', src: worker, mode: 0o755 })
   const egress = binOr(
     'KIN_CLUSTER_EGRESS_BIN',
     fs.existsSync(EGRESS_BIN) ? EGRESS_BIN : path.join(projectRoot, 'bin', 'kin-egress'),

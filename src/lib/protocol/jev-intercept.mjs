@@ -12,9 +12,7 @@
 import { ErrorCode, ErrorType, makeError } from '../core/errors.mjs'
 import { refusalUserDocument } from '../core/refusal-similarity.mjs'
 import { normalizeText } from '../core/distill-detect.mjs'
-import { hasAccessPresence } from '../oauth/oauth-credentials.mjs'
 import { prepareInterceptText } from './jev-prepare.mjs'
-import { inferClaudeTier } from '../pool/claude-tier.mjs'
 
 export const JEV_SETTING = 'jev_intercept'
 export const JEV_CATEGORIES = Object.freeze(['nsfw', 'distill', 'crack', 'jailbreak'])
@@ -35,7 +33,7 @@ export const POLICY_PROVIDERS = Object.freeze([
 
 /**
  * Which slots the four layers cover. Empty means every account, the old
- * behaviour. A selection is `platform:plan` (`claude:max`, `gpt:plus`),
+ * behaviour. A selection is `platform:plan` (`gpt:plus`),
  * matched as a pair, plus optional slot id / email / name. Credential form
  * is not a filter: operators pick the platform and the plan they already
  * see on the slot.
@@ -437,7 +435,7 @@ function scopeText(value) {
 }
 
 function isScopePair(value) {
-  return /^(claude|gpt):[a-z0-9_-]{1,64}$/.test(value)
+  return /^gpt:[a-z0-9_-]{1,64}$/.test(value)
 }
 
 function gptPlanBucket(raw) {
@@ -448,7 +446,6 @@ function gptPlanBucket(raw) {
   return plan.replace(/[^a-z0-9_-]/g, '').slice(0, 64) || PLAN_TYPE_NONE
 }
 
-/** `claude` or `gpt`. A summary's `platform: openai` and a raw Codex file both count as GPT. */
 export function scopePlatformOf(account = {}) {
   const platform = scopeText(account.platform)
   const family = scopeText(account.family)
@@ -463,30 +460,11 @@ export function scopePlatformOf(account = {}) {
   ) {
     return 'gpt'
   }
-  return 'claude'
+  return null
 }
 
 export function scopePlanOf(account = {}) {
   if (scopePlatformOf(account) === 'gpt') return gptPlanBucket(account.plan_type)
-  const hasUsage =
-    account.usage_has_fable != null ||
-    account.utilization_7d_oi != null ||
-    account.reset_7d_oi ||
-    account.status_7d_oi ||
-    account['7d_oi'] ||
-    account.fable
-  if (hasUsage || account.has_token || account.has_access) {
-    const tier = inferClaudeTier(
-      {
-        ...account,
-        has_token: !!(account.has_token || account.has_access || hasUsage),
-      },
-      account,
-    )
-    if (tier.key === 'max' || tier.key === 'pro') return tier.key
-  }
-  const stored = scopeText(account.account_tier || account.tier)
-  if (stored === 'max' || stored === 'pro') return stored
   return PLAN_TYPE_NONE
 }
 
@@ -499,13 +477,9 @@ export function scopeKeyLabel(key) {
   const split = text.indexOf(':')
   const platform = split < 0 ? text : text.slice(0, split)
   const plan = split < 0 ? '' : text.slice(split + 1)
-  const platformLabel = platform === 'gpt' ? 'GPT' : 'Claude'
+  if (platform !== 'gpt') return '未知'
+  const platformLabel = 'GPT'
   if (!plan || plan === PLAN_TYPE_NONE) return `${platformLabel} · 未标注`
-  if (platform === 'claude') {
-    if (plan === 'max') return 'Claude · Max'
-    if (plan === 'pro') return 'Claude · Pro'
-    return `Claude · ${plan}`
-  }
   const bucket = GPT_PLAN_BUCKETS.find((item) => item.id === plan)
   return `GPT · ${bucket ? bucket.label : plan}`
 }
@@ -520,44 +494,15 @@ function compareScopeKeys(left, right) {
   return (li < 0 ? 99 : li) - (ri < 0 ? 99 : ri) || lplan.localeCompare(rplan)
 }
 
-/**
- * The same key the panel chip uses. Claude Max/Pro follows `inferClaudeTier`
- * (usage Fable wins over a stored or defaulted Pro). `quota` is the account
- * unified record when the caller has it; summaries often lack it.
- */
-export function scopeAccountFromVm(vm = {}, quota = null) {
-  if (!vm || typeof vm !== 'object') return null
-  const platform = scopePlatformOf(vm)
-  const attached = vm.quota && typeof vm.quota === 'object' ? vm.quota.unified || vm.quota : {}
-  const passed = quota && typeof quota === 'object' ? quota.unified || quota : {}
-  const q = { ...attached, ...passed }
-  const storedTier = scopeText(vm.claude?.account_tier || q.account_tier || vm.account_tier)
-  const view = {
-    has_token: !!(vm.has_token || vm.has_access || hasAccessPresence(vm.claude || {})),
-    has_access: !!(vm.has_access || vm.claude?.has_access || vm.has_token || hasAccessPresence(vm.claude || {})),
-    account_tier: storedTier === 'codex' ? null : storedTier || null,
-    usage_has_fable: q.usage_has_fable ?? vm.usage_has_fable ?? null,
-    utilization_7d_oi: q.utilization_7d_oi ?? vm.utilization_7d_oi ?? null,
-    reset_7d_oi: q.reset_7d_oi || vm.reset_7d_oi || null,
-    status_7d_oi: q.status_7d_oi || vm.status_7d_oi || null,
-    '7d_oi': q['7d_oi'] || vm['7d_oi'] || null,
-    fable: q.fable || vm.fable || null,
-  }
-  const tier = platform === 'claude' ? scopePlanOf({ ...view, platform: 'claude' }) : null
+export function scopeAccountFromVm(vm) {
+  if (!vm || scopePlatformOf(vm) !== 'gpt') return null
   return {
     id: vm.id || null,
-    email: vm.email || vm.codex?.email || vm.claude?.email || null,
+    email: vm.email || vm.codex?.email || null,
     name: vm.name || null,
-    platform,
-    plan_type: platform === 'gpt' ? vm.plan_type || vm.codex?.plan_type || null : null,
-    account_tier: tier === 'max' || tier === 'pro' ? tier : null,
-    has_token: view.has_token,
-    usage_has_fable: view.usage_has_fable,
-    utilization_7d_oi: view.utilization_7d_oi,
-    reset_7d_oi: view.reset_7d_oi,
-    status_7d_oi: view.status_7d_oi,
-    '7d_oi': view['7d_oi'],
-    fable: view.fable,
+    platform: 'gpt',
+    plan_type: vm.plan_type || vm.codex?.plan_type || null,
+    has_token: !!(vm.has_token || vm.has_access || vm.codex?.has_access),
   }
 }
 
@@ -599,8 +544,8 @@ function scopePairs(raw) {
 function pairsFromLegacyPlans(planTypes) {
   const out = []
   for (const plan of planTypes || []) {
-    if (plan === 'max') out.push('claude:max')
-    else if (plan === PLAN_TYPE_NONE) out.push('claude:none', 'gpt:none')
+    if (plan === 'max') continue
+    else if (plan === PLAN_TYPE_NONE) out.push('gpt:none')
     else out.push(`gpt:${gptPlanBucket(plan)}`)
   }
   return scopePairs(out)
@@ -622,7 +567,8 @@ export function jevScopeConfigured(jev) {
 export function jevScopeWaits(jev, platform) {
   if (!jevScopeConfigured(jev)) return false
   if ((jev.account_ids || []).length > 0) return true
-  const prefix = platform === 'gpt' || platform === 'openai' ? 'gpt:' : 'claude:'
+  if (!['gpt', 'openai'].includes(platform)) return false
+  const prefix = 'gpt:'
   return (jev.account_platform_plans || []).some((key) => String(key).startsWith(prefix))
 }
 

@@ -91,7 +91,7 @@ export type PolicyPayload = {
   synced?: number
 }
 
-const DEFAULT_WHITELIST = ['claude-sonnet-5', 'claude-sonnet-5-*']
+const DEFAULT_WHITELIST = ['gpt-*']
 
 export function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T

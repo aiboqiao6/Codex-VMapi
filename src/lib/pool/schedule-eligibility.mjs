@@ -3,12 +3,10 @@
  * Green on the console must mean the scheduler will actually select the slot.
  */
 import { hasBoundExit, isLocalEgressProxy } from '../vm/egress.mjs'
-import { isVmScheduleReady, vmHasClaudeCredential, isCodexVm } from '../vm/vm-registry.mjs'
+import { vmHasSchedulableCredential } from '../vm/vm-registry.mjs'
 import { expiresAtToMs, hasRefreshPresence } from '../oauth/oauth-credentials.mjs'
 import { rustKernelBusy } from '../transport/rust-kernel-client.mjs'
 import { socksProxyEndpoint } from '../vm/socks-address.mjs'
-import { proxyBlockedReason } from '../vm/proxy-policy.mjs'
-import { assertProxyEnvironment } from '../browser/proxy-environment.mjs'
 
 // Only a dead grant / operator disable should keep the slot out of the pool.
 // Stale access 401 (`authentication_failed_after_refresh`) is not fatal when
@@ -50,13 +48,13 @@ export function isRefreshFailure(workerStatus) {
 export function currentAccessOutlivesGrantError(vm = {}, extras = {}, now = Date.now()) {
   const reason = String(extras.schedule_disabled_reason ?? vm.schedule_disabled_reason ?? '')
   if (GRANT_REVOKED.test(reason) || /oauth_invalid_grant|invalid_grant/i.test(reason)) return false
-  const exp = expiresAtToMs(extras.expiresAt ?? extras.expires_at ?? vm.expires_at ?? vm.claude?.expires_at ?? null)
+  const exp = expiresAtToMs(extras.expiresAt ?? extras.expires_at ?? vm.expires_at ?? vm.codex?.expires_at ?? null)
   if (!exp || exp <= now) return false
-  return !!(extras.has_token || extras.has_access || vm.has_token || vm.has_access || vm.claude?.has_access)
+  return !!(extras.has_token || extras.has_access || vm.has_token || vm.has_access || vm.codex?.has_access)
 }
 
 export function isLiveDiskGrant(vm = {}, extras = {}) {
-  const refreshError = extras.refresh_error ?? vm.refresh_error ?? vm.claude?.refresh_error ?? null
+  const refreshError = extras.refresh_error ?? vm.refresh_error ?? vm.codex?.refresh_error ?? null
   const reason = extras.schedule_disabled_reason ?? vm.schedule_disabled_reason ?? null
   const blob = `${refreshError || ''} ${reason || ''}`
   if (GRANT_REVOKED.test(blob) || /oauth_invalid_grant|invalid_grant/i.test(blob)) return false
@@ -66,8 +64,8 @@ export function isLiveDiskGrant(vm = {}, extras = {}) {
     vm.has_token ||
     vm.has_access ||
     vm.has_refresh ||
-    vm.claude?.has_access ||
-    vm.claude?.has_refresh
+    vm.codex?.has_access ||
+    vm.codex?.has_refresh
   )
 }
 
@@ -102,27 +100,10 @@ export function slotHasBoundProxy(vm) {
   return hasBoundExit(vm.proxy)
 }
 
-export function evaluateSlotGate(vm) {
-  if (isCodexVm(vm)) return { ok: false, reason: 'codex_vm' }
-  const blocked = proxyBlockedReason(vm?.proxy)
-  if (blocked) return { ok: false, reason: blocked }
-  const oauthProjection = /^oauth_/.test(String(vm?.schedule_disabled_reason || ''))
-  if (!isVmScheduleReady(vm, { allowMissingCredential: oauthProjection })) {
-    if (!oauthProjection) return { ok: false, reason: 'vm_unschedulable' }
-  }
-  if (!vmHasClaudeCredential(vm) && !oauthProjection) return { ok: false, reason: 'no_credential' }
-  if (!slotHasBoundProxy(vm)) return { ok: false, reason: 'proxy_required' }
-  return { ok: true }
-}
-
 /** Unknown means the caller did not read worker.json. null/'' means it is empty. */
 export const WORKER_PROXY_UNKNOWN = undefined
 
 export function evaluateProxySync({ vm, workerProxyEndpoint = WORKER_PROXY_UNKNOWN, egressMode = '' } = {}) {
-  if (vm?.claude_backend === 'original_cli') {
-    try { assertProxyEnvironment(vm); return { ok: true } }
-    catch { return { ok: false, reason: 'proxy_desynced' } }
-  }
   if (isLocalEgressProxy(vm?.proxy)) return { ok: true }
   if (String(egressMode || '').trim() === 'transparent') return { ok: true }
   const want = socksProxyEndpoint(vm?.proxy)
@@ -141,7 +122,7 @@ function accessTtlMs(expiresAt, workerCred = {}) {
 
 export function probeOlderThanRefresh(extras = {}, quota = {}) {
   const probeAt = Date.parse(
-    extras.last_probe?.at || extras.fable?.probed_at || quota.last_probe?.at || quota.fable?.probed_at || '',
+    extras.last_probe?.at || quota.last_probe?.at || '',
   )
   const refreshedAt = Date.parse(extras.refreshed_at || extras.oauth_refreshed_at || '')
   return Number.isFinite(probeAt) && Number.isFinite(refreshedAt) && probeAt < refreshedAt
@@ -163,8 +144,6 @@ export function isGrantRevoked(extras = {}, quota = {}) {
       bits.push(extras.last_probe?.error, extras.last_probe?.message, quota.last_probe?.error)
     }
     bits.push(
-      quota.fable?.error,
-      extras.fable?.error,
       extras.worker_credential?.last_error,
       extras.runtime?.worker_status?.last_error,
       extras.runtime?.worker_status?.error,
@@ -186,11 +165,11 @@ export function isLiveAccess({ extras = {}, expiresAt = null, now = Date.now(), 
 
 export function evaluateCredentialEligibility({ vm, workerStatus = null, now = Date.now() } = {}) {
   const cred = workerStatus?.credential || {}
-  const vmCredential = vmHasClaudeCredential(vm)
+  const vmCredential = vmHasSchedulableCredential(vm)
   const workerCredential = !!(cred.has_access || cred.has_refresh)
   if (!vmCredential && !workerCredential) return { ok: false, reason: 'no_credential' }
-  const expMs = accessTtlMs(vm?.claude?.expires_at, cred)
-  const refreshPresent = hasRefreshPresence(vm?.claude) || !!cred.has_refresh
+  const expMs = accessTtlMs(vm?.codex?.expires_at, cred)
+  const refreshPresent = hasRefreshPresence(vm?.codex) || !!cred.has_refresh
   const accessFresh = !!(cred.has_access && cred.needs_refresh !== true && expMs && expMs > now)
   const workerLive = !!(workerStatus?.ok === true && (accessFresh || refreshPresent))
   // Leftover last_error / refresh_error must not eject a worker that already rotated.
@@ -198,14 +177,15 @@ export function evaluateCredentialEligibility({ vm, workerStatus = null, now = D
     {
       worker_credential: { last_error: workerStatus?.last_error || workerStatus?.error },
       schedule_disabled_reason: vm?.schedule_disabled_reason,
-      refreshed_at: vm?.claude?.refreshed_at || null,
+      refreshed_at: vm?.codex?.refreshed_at || null,
+      refresh_error: vm?.codex?.refresh_error || null,
     },
-    { fable: { error: vm?.claude?.refresh_error } },
+    {},
   )
   if (leftoverRevoke && !accessFresh && !workerLive) {
     return { ok: false, reason: 'oauth_revoked' }
   }
-  const refreshFailure = isRefreshFailure(workerStatus) || isRefreshFailure({ last_error: vm?.claude?.refresh_error })
+  const refreshFailure = isRefreshFailure(workerStatus) || isRefreshFailure({ last_error: vm?.codex?.refresh_error })
   // Expired access is only a short "refresh pending" window while the refresh
   // channel is healthy. Once the worker has recorded a refresh failure, the
   // slot would answer every request with 401: take it out until re-login.
@@ -238,9 +218,6 @@ export function hasLivePanelCredential(extras = {}, expiresAt = null, now = Date
 }
 
 /** True only when the slot really has no refresh — not just a stripped vm.json. */
-export function shouldMarkMissingRefresh(vm) {
-  return !hasRefreshPresence(vm?.claude)
-}
 export function credPanelUnavailable(extras = {}, expiresAt = null, now = Date.now()) {
   if (isGrantRevoked(extras)) return true
   const expMs = accessTtlMs(expiresAt, extras.worker_credential)

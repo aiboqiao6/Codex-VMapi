@@ -57,7 +57,6 @@ export const ErrorCode = {
   KEY_GROUP_MISMATCH: 'key_group_mismatch',
   VM_POOL_UNAVAILABLE: 'vm_pool_unavailable',
   API_BACKEND_FORBIDDEN: 'api_backend_forbidden',
-  CLAUDE_CODE_ONLY: 'claude_code_only',
   // upstream
   UPSTREAM_AUTH: 'upstream_auth_error',
   UPSTREAM_RATE_LIMIT: 'upstream_rate_limit',
@@ -71,7 +70,6 @@ export const ErrorCode = {
   CLI_ERROR: 'cli_error',
   KERNEL_UNAVAILABLE: 'kernel_unavailable',
   KERNEL_ERROR: 'kernel_error',
-  FABLE_REQUIRES_MAX: 'fable_requires_max',
 
   INCOMPLETE_RESPONSE: 'incomplete_response',
   CLIENT_CANCELLED: 'client_cancelled',
@@ -135,7 +133,7 @@ const POOL_UNAVAILABLE_CODES = new Set([
   'no_eligible_accounts',
 ])
 
-const POOL_CAPACITY_MESSAGE = /no eligible|no ready api|account pool|号池没有|无可用账号|eligible claude/i
+const POOL_CAPACITY_MESSAGE = /no eligible|no ready api|account pool|号池没有|无可用账号/i
 const WRAP_CONNECTION_MESSAGE = /provider error:.*connection error/i
 const USAGE_POLICY_MESSAGE =
   /usage policy|legal\/aup|unable to respond to this request|violate our usage|content_filter_refusal/i
@@ -149,13 +147,13 @@ export function isUsagePolicyErrorMessage(message = '') {
 }
 
 export const REFUSAL_GUARD_MESSAGE =
-  "Request blocked by the refusal guard. Anthropic's API previously refused this pattern."
+  "Request blocked by the refusal guard. The provider previously refused this pattern."
 
 const REFUSAL_GUARD_MESSAGES = Object.freeze({
   exact: REFUSAL_GUARD_MESSAGE,
   similar: `${REFUSAL_GUARD_MESSAGE} 当前提示词与曾被拒答的内容相似。`,
   device: `${REFUSAL_GUARD_MESSAGE} 该设备此前已被封禁。`,
-  upstream: 'Anthropic refused this request under its usage policy. Do not retry this request.',
+  upstream: 'The provider refused this request under its usage policy. Do not retry this request.',
 })
 
 /** Policy refusals are request rejections, not login failures or transient service failures. */
@@ -424,14 +422,6 @@ export function mapUpstreamError(status, body, headers = {}) {
     (upType ? body?.message : null) ||
     body?.raw ||
     null
-  if (inboundCode === ErrorCode.FABLE_REQUIRES_MAX) {
-    return makeError({
-      type: ErrorType.RATE_LIMIT,
-      code: ErrorCode.FABLE_REQUIRES_MAX,
-      message: String(msg || 'Fable requires an available Max account'),
-      status: 429,
-    })
-  }
   if (inboundCode === ErrorCode.QUOTA_GUARD_REQUEST_TOO_LARGE) {
     return makeError({
       type: ErrorType.RATE_LIMIT,
@@ -702,7 +692,7 @@ export function validateRequestBody(protocol, body) {
     }
   }
 
-  if (protocol === 'openai.chat' || protocol === 'anthropic.messages') {
+  if (protocol === 'openai.chat') {
     if (!Array.isArray(body.messages)) {
       return {
         ok: false,
@@ -795,21 +785,6 @@ export function validateRequestBody(protocol, body) {
           code: ErrorCode.MISSING_FIELD,
           message: 'input (or messages) is required for Responses API',
           param: 'input',
-          status: 400,
-        }),
-      }
-    }
-  }
-
-  if (protocol === 'anthropic.messages') {
-    if (body.max_tokens != null && (typeof body.max_tokens !== 'number' || body.max_tokens < 1)) {
-      return {
-        ok: false,
-        errorResult: makeError({
-          type: ErrorType.INVALID_REQUEST,
-          code: ErrorCode.INVALID_FIELD,
-          message: 'max_tokens must be a positive number',
-          param: 'max_tokens',
           status: 400,
         }),
       }

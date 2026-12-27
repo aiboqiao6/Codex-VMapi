@@ -11,7 +11,7 @@ export function resolvePrice(rawModel) {
   try { snapshot = new SettingsRepo().get('price_catalog_modelsdev', null) } catch { /* Standalone logs use shipped rates. */ }
   try { official = new SettingsRepo().get(OFFICIAL_PRICE_KEY, null) } catch {}
   const officialRate = official?.openai?.[raw]?.price || official?.openai?.[id]?.price
-  const platform = BUILTIN_RATES.anthropic[id] || snapshot?.anthropic?.[id]?.price ? 'anthropic' : 'openai'
+  const platform = 'openai'
   const builtin = BUILTIN_RATES[platform]?.[id]
   const saved = snapshot?.[platform]?.[id]?.price
   const rate = officialRate || saved || builtin

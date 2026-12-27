@@ -1,21 +1,20 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { evaluateSlotGate } from '../../src/lib/pool/schedule-eligibility.mjs'
 import { isCodexVm, normalizeVmKind, stampVmKind } from '../../src/lib/vm/vm-kind.mjs'
 import { summarizeVm } from '../../src/lib/vm/vm-registry.mjs'
 import { buildRecreatedVmRecord } from '../../src/lib/vm/vm-recreate.mjs'
 
-test('null or non-object VM is Claude, not a TypeError', () => {
-  assert.equal(normalizeVmKind(null).kind, 'claude')
-  assert.equal(normalizeVmKind(undefined).kind, 'claude')
+test('null or non-object VM is unsupported, not a TypeError', () => {
+  assert.equal(normalizeVmKind(null).kind, null)
+  assert.equal(normalizeVmKind(undefined).kind, null)
   assert.equal(isCodexVm(null), false)
   assert.equal(isCodexVm(undefined), false)
 })
 
-test('unmarked VM is Claude', () => {
+test('unmarked VM is unsupported', () => {
   const kind = normalizeVmKind({ id: 'vm-01', inference_engine: 'rust' })
-  assert.equal(kind.kind, 'claude')
-  assert.equal(kind.platform, 'anthropic')
+  assert.equal(kind.kind, null)
+  assert.equal(kind.platform, null)
   assert.equal(isCodexVm({ inference_engine: 'rust' }), false)
 })
 
@@ -28,7 +27,7 @@ test('explicit openai/codex wins over missing flags', () => {
 test('explicit anthropic ignores leftover Codex flags', () => {
   const vm = { platform: 'anthropic', family: 'claude', codex_kernel: true, inference_engine: 'codex' }
   assert.equal(isCodexVm(vm), false)
-  assert.equal(normalizeVmKind(vm).kind, 'claude')
+  assert.equal(normalizeVmKind(vm).kind, null)
 })
 
 test('legacy unmarked Codex flags still classify as Codex', () => {
@@ -39,11 +38,7 @@ test('legacy unmarked Codex flags still classify as Codex', () => {
 
 test('stamp writes platform and drops the other credential bag', () => {
   const claude = { claude: { email: 'a@x' }, codex: { email: 'b@x' } }
-  stampVmKind(claude, { platform: 'anthropic' })
-  assert.equal(claude.platform, 'anthropic')
-  assert.equal(claude.family, 'claude')
-  assert.equal(claude.codex, undefined)
-  assert.deepEqual(claude.claude, { email: 'a@x' })
+  assert.throws(() => stampVmKind(claude, { platform: 'anthropic' }), {code:'unsupported_platform'})
 
   const codex = { claude: { email: 'a@x' } }
   stampVmKind(codex, { family: 'codex' })
@@ -64,20 +59,6 @@ test('summarizeVm does not mix Claude email onto a Codex slot', () => {
   assert.equal(summary.family, 'codex')
   assert.equal(summary.email, null)
   assert.equal(summary.has_token, false)
-})
-
-test('Claude pool gate skips Codex VMs', () => {
-  const gate = evaluateSlotGate({
-    id: 'vm-codex-01',
-    status: 'running',
-    schedulable: true,
-    platform: 'openai',
-    proxy_cli_enabled: true,
-    proxy: { url: 'socks5h://127.0.0.1:1080' },
-    claude: { has_access: true },
-  })
-  assert.equal(gate.ok, false)
-  assert.equal(gate.reason, 'codex_vm')
 })
 
 test('recreate keeps Codex kind and wipes Claude leftover', () => {

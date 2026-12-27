@@ -2,8 +2,7 @@ import { rushEnabled, dispatchHold, dispatchQuota } from './codex-dispatch.mjs'
 import { runway } from './codex-cache-policy.mjs'
 import { residentCooldownActive } from './resident-account-policy.mjs'
 /**
- * GPT slot pool. The Claude pool scheduler never sees these VMs (`evaluateSlotGate`
- * returns `codex_vm`). A Codex hop picks here, then failovers on
+ * A Codex hop selects an account here, then retries on
  * quota/auth before any SSE byte is committed.
  */
 import { isCodexVm } from '../vm/vm-kind.mjs'
@@ -11,7 +10,6 @@ import {
   extraToCodexSnapshot,
   normalizeCodexLimits,
   codexQuotaPark,
-  hasSpendableCodexCredits,
 } from '../protocol/codex-usage.mjs'
 import { isLeftoverQuotaScheduleOff, isQuotaWindowReason } from './availability.mjs'
 import { orderOpenAIAccounts } from './openai-account-selector.mjs'
@@ -27,7 +25,7 @@ import { modelMatchesAllowlist } from './slot-model-gate.mjs'
 import { proxyBlockedReason } from '../vm/proxy-policy.mjs'
 import { activeHoursOf, evaluateActiveHours } from './active-hours.mjs'
 import {
-  effectiveOpenAIPolicy, evaluateOpenAIQuotaGate, normalizeOpenAIQuotaPolicy,
+  effectiveOpenAIPolicy, evaluateOpenAIQuotaGate, normalizeOpenAIQuotaPolicy, nearFiveHourLimit, weeklyCreditsAvailable,
 } from './openai-quota-policy.mjs'
 import { parseResetMs } from './quota-window.mjs'
 import { accountHealthOf, admissionHealthBlocked, accountFailureKind } from './account-health-policy.mjs'
@@ -35,11 +33,11 @@ import { accountHealthOf, admissionHealthBlocked, accountFailureKind } from './a
 // `stopped` is leftover Claude docker lifecycle. Codex kernel is independent.
 const HARD_UNAVAILABLE = new Set(['dead', 'error', 'disabled'])
 
-export function isCodexSlotReady(vm, now = Date.now(), { scheduledMessage = false } = {}) {
+export function isCodexSlotReady(vm, now = Date.now(), { scheduledMessage = false, quotaPolicy = null } = {}) {
   if (!vm || !isCodexVm(vm)) return false
   if (vm.native_handoff_required === true) return false
   const degradedSession = scheduledMessage && accountHealthOf(vm)?.status === 'degraded'
-  if ((!degradedSession && admissionHealthBlocked(vm, now)) || residentCooldownActive(vm, now)) return false
+  if ((!degradedSession && admissionHealthBlocked(vm, now)) || residentCooldownActive(vm, now, quotaPolicy)) return false
   if (proxyBlockedReason(vm.proxy)) return false
   if (vm.schedulable === false && !isLeftoverQuotaScheduleOff(vm)) return false
   if (!vm.has_token) return false
@@ -54,17 +52,17 @@ export function isCodexSlotReady(vm, now = Date.now(), { scheduledMessage = fals
 
 export function isCodexSlotParked(vm, now = Date.now(), policy = null, { manualPelican = false } = {}) {
   return !!vm?.maintenance || (!manualPelican &&
-    (residentCooldownActive(vm, now) || isCodexSlotParkedByQuota(vm, now, policy)))
+    (residentCooldownActive(vm, now, policy) || isCodexSlotParkedByQuota(vm, now, policy)))
 }
 
 function isCodexSlotParkedByQuota(vm, now, policy) {
   const until = Date.parse(vm?.codex_limited_until || '')
   if (Number.isFinite(until) && until > now) return true
-  return extraPark(vm, now).limited || evaluateOpenAIQuotaGate(vm, policy || {}, now).limited
+  return extraPark(vm, now, policy).limited || evaluateOpenAIQuotaGate(vm, policy || {}, now).limited
 }
 
-function extraPark(vm, now) {
-  return codexQuotaPark(extraFromSummary(vm), now, { waiveWindowCaps: !rushEnabled(vm) && hasSpendableCodexCredits(vm, now) })
+function extraPark(vm, now, policy) {
+  return codexQuotaPark(extraFromSummary(vm), now, { waiveWindowCaps: weeklyCreditsAvailable(vm, now, policy) })
 }
 
 function extraFromSummary(vm) {
@@ -103,10 +101,10 @@ function stressOf(vm) {
   return Math.max(Number.isFinite(u5) ? u5 : 0, Number.isFinite(u7) ? u7 : 0)
 }
 
-function parkUntil(vm, now) {
+function parkUntil(vm, now, policy) {
   const until = Date.parse(vm?.codex_limited_until || '')
   if (Number.isFinite(until)) return until
-  return extraPark(vm, now).until || now
+  return extraPark(vm, now, policy).until || now
 }
 
 /**
@@ -119,7 +117,7 @@ export function pickCodexSlots(vms, { pin = null, now = Date.now(), quotaPolicy 
   if (pin) {
     const vm = list.find((item) => item?.id === pin) || null
     if (!vm || !isCodexVm(vm)) return { error: 'platform_mismatch', pin, ids: [], ready: [], parked: [] }
-    if (vm.maintenance || (!manualPelican && residentCooldownActive(vm, now)))
+    if (vm.maintenance || (!manualPelican && residentCooldownActive(vm, now, quotaPolicy)))
       return { error: 'account_cooldown', pin, ids: [], ready: [], parked: [] }
     const blocked = proxyBlockedReason(vm.proxy)
     if (blocked) return { error: blocked, pin, ids: [], ready: [], parked: [] }
@@ -132,7 +130,7 @@ export function pickCodexSlots(vms, { pin = null, now = Date.now(), quotaPolicy 
   const resting = []
   let restUntil = null
   for (const vm of list) {
-    if (!isCodexSlotReady(vm, now)) continue
+    if (!isCodexSlotReady(vm, now, { quotaPolicy })) continue
     // Operator rest window: not even a parked fallback — the slot is off-shift.
     const rest = evaluateActiveHours(activeHoursOf(vm), now, vm.timezone)
     if (!rest.active && !rushEnabled(vm)) {
@@ -149,7 +147,7 @@ export function pickCodexSlots(vms, { pin = null, now = Date.now(), quotaPolicy 
     return d !== 0 ? d : String(a.id).localeCompare(String(b.id))
   })
   parked.sort((a, b) => {
-    const d = parkUntil(a, now) - parkUntil(b, now)
+    const d = parkUntil(a, now, quotaPolicy) - parkUntil(b, now, quotaPolicy)
     return d !== 0 ? d : String(a.id).localeCompare(String(b.id))
   })
   const ids = [...ready, ...parked].map((vm) => vm.id)
@@ -203,8 +201,8 @@ export function codexAccountStatus(vm, now = Date.now(), policy = null) {
   if (status === 'disabled') return 'disabled'
   if (status === 'dead' || status === 'error') return 'error'
   if (!vm.has_token) return 'error'
-  if (residentCooldownActive(vm, now) || dispatchHold(vm, openAIAccountHold(vm.id, now))) return 'cooldown'
-  if (isCodexSlotParked(vm, now, policy) || codexQuotaWindowReason(vm, now)) return 'quota_exhausted'
+  if (residentCooldownActive(vm, now, policy) || dispatchHold(vm, openAIAccountHold(vm.id, now))) return 'cooldown'
+  if (isCodexSlotParked(vm, now, policy) || codexQuotaWindowReason(vm, now, policy)) return 'quota_exhausted'
   return 'normal'
 }
 
@@ -216,15 +214,16 @@ export function codexSlotAllowsModel(vm, model) {
 
 export function codexAccountCandidate(vm, now = Date.now(), signals = null, policy = null, { manualPelican = false } = {}) {
   const runtime = signals || openAIRuntimeSignals(vm?.id, now)
-  const effective = effectiveOpenAIPolicy(vm, normalizeOpenAIQuotaPolicy(policy))
+  const quota = normalizeOpenAIQuotaPolicy(policy)
+  const effective = effectiveOpenAIPolicy(vm, quota)
   const proxyId = vm.proxy?.id || vm.proxy_id || null
   return {
     id: vm.id,
     proxyId,
     proxyInFlight: openAIProxyInFlight(proxyId),
     weight: Number(vm?.policy?.weight ?? vm?.weight ?? 1) || 1,
-    concurrency: !manualPelican && (vm.codex?.extra?.codex_5h_used_percent ?? vm.utilization_5h * 100) >=
-      dispatchQuota(vm, normalizeOpenAIQuotaPolicy(policy)).limit_5h * 100 - 5 ? 1 : effective.max_concurrency,
+    concurrency: !manualPelican && nearFiveHourLimit(vm, quota)
+      ? Math.min(quota.near_limit_concurrency, effective.max_concurrency) : effective.max_concurrency,
     maxRpm: effective.max_rpm,
     maxSessions: effective.max_sessions,
     rpmCount: runtime.rpmCount || 0,
@@ -339,7 +338,7 @@ export function orderCodexSessionSlots(
   if (strategy === 'smart' && contextTokens >= 32000 && ordered.ids.length > 1) {
     const bands = new Map(ordered.ids.map(id => {
       const vm = byId.get(id)
-      return [id, id === home ? Infinity : runway(vm, dispatchQuota(vm, policy), contextTokens, typeof replayKey === 'function' ? replayKey(vm) : replayKey, now, !rushEnabled(vm) && hasSpendableCodexCredits(vm, now))]
+      return [id, id === home ? Infinity : runway(vm, dispatchQuota(vm, policy), contextTokens, typeof replayKey === 'function' ? replayKey(vm) : replayKey, now, weeklyCreditsAvailable(vm, now, policy))]
     }))
     ordered.ids.sort((a, b) => bands.get(b) - bands.get(a))
   }
@@ -444,9 +443,9 @@ export function isCodexFailoverError(result) {
   return /usage_limit_reached|upstream_auth|no_credential|sticky_unavailable/.test(code)
 }
 
-export function codexQuotaWindowReason(vm, now = Date.now()) {
+export function codexQuotaWindowReason(vm, now = Date.now(), policy = null) {
   const extra = extraFromSummary(vm)
-  const waived = !rushEnabled(vm) && hasSpendableCodexCredits(vm, now)
+  const waived = weeklyCreditsAvailable(vm, now, policy)
   const limits = normalizeCodexLimits(extraToCodexSnapshot(extra))
   const used5 = Number(limits.used_5h_percent)
   const used7 = Number(limits.used_7d_percent)
@@ -461,19 +460,19 @@ export function codexQuotaWindowReason(vm, now = Date.now()) {
   return null
 }
 
-function codexRestrictionUntil(vm, reason, now) {
+function codexRestrictionUntil(vm, reason, now, policy) {
   const extra = extraFromSummary(vm)
   if (reason === 'quota_unknown_header') return parseResetMs(extra.codex_limited_until)
   const limits = normalizeCodexLimits(extraToCodexSnapshot(extra))
   const reset = parseResetMs(reason === 'quota_5h_header' ? limits.reset_5h_at : limits.reset_7d_at)
   const explicitReset = parseResetMs(extra.codex_limited_until)
-  if (hasSpendableCodexCredits(vm, now) && reason === 'quota_7d_header' && explicitReset > now)
+  if (weeklyCreditsAvailable(vm, now, policy) && reason === 'quota_7d_header' && explicitReset > now)
     return explicitReset
   return reset > now ? reset : now + 5 * 60_000
 }
 
 function hasQuotaRestriction(vm) {
-  const reason = vm?.claude?.temp_unschedulable_reason || vm?.temp_unschedulable_reason
+  const reason = vm?.temp_unschedulable_reason
   return isQuotaWindowReason(reason)
 }
 
@@ -483,17 +482,17 @@ function hasQuotaRestriction(vm) {
  */
 export function evaluateCodexQuotaSchedule(vm, now = Date.now(), policy = null) {
   if (!vm || !isCodexVm(vm)) return { action: 'keep', reason: null }
-  const hardReason = codexQuotaWindowReason(vm, now)
+  const hardReason = codexQuotaWindowReason(vm, now, policy)
   const local = evaluateOpenAIQuotaGate(vm, normalizeOpenAIQuotaPolicy(policy), now)
   const windowReason = hardReason === 'quota_unknown_header' ? null : hardReason
   const reason = windowReason || local.reason || hardReason
   const leftover = isLeftoverQuotaScheduleOff(vm)
   if (reason) {
-    const until = reason === local.reason ? local.until : codexRestrictionUntil(vm, reason, now)
+    const until = reason === local.reason ? local.until : codexRestrictionUntil(vm, reason, now, policy)
     return { action: leftover ? 'restore' : 'restrict', reason, until }
   }
-  if (policy == null && /_local$/.test(vm?.claude?.temp_unschedulable_reason || vm?.temp_unschedulable_reason || '')) {
-    return { action: 'keep', reason: vm?.claude?.temp_unschedulable_reason || vm?.temp_unschedulable_reason }
+  if (policy == null && /_local$/.test(vm?.temp_unschedulable_reason || '')) {
+    return { action: 'keep', reason: vm?.temp_unschedulable_reason }
   }
   if (leftover) return { action: 'enable', reason: null }
   if (hasQuotaRestriction(vm)) return { action: 'clear', reason: null }

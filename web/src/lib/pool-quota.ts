@@ -1,10 +1,10 @@
 import type { Vm } from '@/types/panel-vm'
-import { expiresAtToMs, fableUsedOf, fableWeeklyFull } from '@/lib/fable-status'
-import { pct, usedPctOf } from '@/lib/format'
-import { accountUsable, claudeTier, fablePlanDenied } from '@/lib/vm-status'
+import { usedPctOf } from '@/lib/format'
+import { expiresAtToMs } from '@/lib/quota-status'
+import { accountUsable } from '@/lib/vm-status'
 
 /**
- * 号池三窗口（5h / 7d / Fable）的池级额度聚合。
+ * 号池双窗口（5h / 7d）的池级额度聚合。
  *
  * 口径（与总览「号池额度」卡一致，改动前先对齐产品约定）：
  * - 只统计「凭证可用」的槽：`has_token` 且 `accountUsable`（凭证有效即可用）。
@@ -13,8 +13,6 @@ import { accountUsable, claudeTier, fablePlanDenied } from '@/lib/vm-status'
  * - 容量按「账号数」计：每张可用凭证贡献 1 个满窗口。
  * - 消耗为各凭证已用比例之和（账号当量）。未探测的凭证计容量、消耗按 0，
  *   在分段图里以虚线空段标出，不冒充「确认可用」。
- * - Fable 容量只含 Max 档且未被拒 Fable 权限、未被 Fable 封禁的凭证——
- *   Pro 号没有 Fable 窗口，计入只会稀释这个数。
  */
 export type PoolQuotaSeg = {
   id: string
@@ -28,7 +26,7 @@ export type PoolQuotaSeg = {
 }
 
 export type PoolWindow = {
-  key: '5h' | '7d' | 'fable'
+  key: '5h' | '7d'
   label: string
   /** 按已用降序——最烫的凭证排最前，扫一眼就能看到风险集中在哪。 */
   segs: PoolQuotaSeg[]
@@ -40,10 +38,6 @@ export type PoolWindow = {
   remainAccounts: number
   /** 剩余占比 0-100（容量为 0 时为 0）。 */
   remainPct: number
-}
-
-function clampPct(v: unknown): number {
-  return Math.max(0, Math.min(100, pct(v)))
 }
 
 function buildWindow(
@@ -92,23 +86,23 @@ export function windowProbed(vm: Vm, window: '5h' | '7d'): boolean {
 }
 
 export function poolQuota(vms: Vm[]): {
-  windows: [PoolWindow, PoolWindow, PoolWindow]
+  windows: [PoolWindow, PoolWindow]
   eligible: number
   withToken: number
 } {
   const usable = vms.filter(poolEligible)
   const w5: PoolQuotaSeg[] = []
   const w7: PoolQuotaSeg[] = []
-  const wf: PoolQuotaSeg[] = []
   for (const vm of usable) {
     const name = String(vm.name || vm.id)
-    if (vmHasQuotaWindow(vm, '5h')) w5.push({
-      id: vm.id,
-      name,
-      usedPct: usedPctOf(vm, '5h'),
-      probed: windowProbed(vm, '5h'),
-      resetAt: expiresAtToMs(vm.reset_5h),
-    })
+    if (vmHasQuotaWindow(vm, '5h'))
+      w5.push({
+        id: vm.id,
+        name,
+        usedPct: usedPctOf(vm, '5h'),
+        probed: windowProbed(vm, '5h'),
+        resetAt: expiresAtToMs(vm.reset_5h),
+      })
     w7.push({
       id: vm.id,
       name,
@@ -116,24 +110,11 @@ export function poolQuota(vms: Vm[]): {
       probed: windowProbed(vm, '7d'),
       resetAt: expiresAtToMs(vm.reset_7d),
     })
-    const fb = vm.fable || {}
-    const tier = claudeTier(vm)
-    if (tier.key !== 'max' || fablePlanDenied(fb) || fb.banned) continue
-    const used = fableUsedOf(vm, tier.key)
-    const weeklyFull = fableWeeklyFull(vm, tier.key)
-    wf.push({
-      id: vm.id,
-      name,
-      usedPct: weeklyFull ? 100 : used == null ? 0 : clampPct(used),
-      probed: used != null || weeklyFull || Boolean(fb.ok),
-      resetAt: expiresAtToMs(vm.reset_7d_oi),
-    })
   }
   return {
     windows: [
       buildWindow('5h', '5h 窗口', w5),
       buildWindow('7d', '7d 窗口', w7),
-      buildWindow('fable', 'Fable 7d', wf),
     ],
     eligible: usable.length,
     withToken: vms.filter((v) => v.has_token).length,

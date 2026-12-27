@@ -16,7 +16,6 @@ import BaiduColor from '@lobehub/icons/es/Baidu/components/Color'
 import BedrockColor from '@lobehub/icons/es/Bedrock/components/Color'
 import Bfl from '@lobehub/icons/es/Bfl/components/Mono'
 import ByteDanceColor from '@lobehub/icons/es/ByteDance/components/Color'
-import ClaudeColor from '@lobehub/icons/es/Claude/components/Color'
 import CohereColor from '@lobehub/icons/es/Cohere/components/Color'
 import CoquiColor from '@lobehub/icons/es/Coqui/components/Color'
 import DbrxColor from '@lobehub/icons/es/Dbrx/components/Color'
@@ -96,7 +95,6 @@ export type VendorIconComponent = ComponentType<{ className?: string }>
  */
 const VENDOR_ICON_COMPONENTS: Record<string, VendorIconComponent> = {
   // 主力厂商(与云端价格表 vendor slug 对齐)
-  anthropic: ClaudeColor,
   openai: OpenAI,
   google: GoogleColor,
   meta: MetaColor,

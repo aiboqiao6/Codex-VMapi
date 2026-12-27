@@ -9,7 +9,6 @@ import { UsersRepo } from '../../src/lib/db/repos/users-repo.mjs'
 import { encryptString, decryptString, isEncrypted } from '../../src/lib/db/secure.mjs'
 import { initVmDbSync, stopVmWatch, syncVmFile, removeVmFromDb, reconcileVms } from '../../src/lib/vm/vm-db-sync.mjs'
 import { setVmWriteHook, atomicWriteJson } from '../../src/lib/vm/vm-file.mjs'
-import { persistOauthToVm } from '../../src/lib/oauth/oauth-credentials.mjs'
 import { setVmSchedulable, setActiveVm } from '../../src/lib/vm/vm-registry.mjs'
 
 let project
@@ -22,10 +21,11 @@ function seedVmFile(id = 'vm-t1', extra = {}) {
     name: 'test',
     status: 'running',
     timezone: 'UTC',
-    claude: {
-      access_token: 'sk-ant-oat01-AAA',
-      refresh_token: 'sk-ant-ort01-BBB',
-      session_key: 'sk-ant-sid01-CCC',
+    platform: 'openai',
+    codex: {
+      access_token: 'fixture-oat01-AAA',
+      refresh_token: 'fixture-ort01-BBB',
+      session_key: 'fixture-sid01-CCC',
       email: 't@x.io',
       account_uuid: 'acct-1',
       expires_at: 1893456000,
@@ -61,9 +61,9 @@ test('initVmDbSync reconciles existing vm files into DB (credentials included)',
   assert.equal(row.refresh_token, null)
   assert.equal(row.session_key, null)
   assert.equal(row.email, 't@x.io')
-  assert.equal(row.vm.claude.access_token, undefined)
-  assert.equal(row.vm.claude.has_access, true)
-  assert.equal(row.vm.claude.has_refresh, true)
+  assert.equal(row.vm.codex.access_token, undefined)
+  assert.equal(row.vm.codex.has_access, true)
+  assert.equal(row.vm.codex.has_refresh, true)
   assert.equal(repo.getActiveVmId(), 'vm-t1')
 })
 
@@ -96,7 +96,7 @@ test('startup reclaims deleted users assigned VMs, including DB-only restored re
     const raw = getDb().prepare('SELECT owner_user_id, origin FROM vms WHERE id = ?').get(id)
     assert.equal(raw.owner_user_id, null)
     assert.equal(raw.origin, 'platform')
-    assert.equal(row.vm.claude.has_access, true)
+    assert.equal(row.vm.codex.has_access, true)
     assert.equal(row.encrypted, true)
   }
   for (const [id, owner] of [
@@ -125,24 +125,6 @@ test('startup ownership recovery skips an unreadable slot and continues with val
   assert.deepEqual(result.reclaimed_vm_ids, ['assigned'])
   assert.ok(warnings.some((message) => /ownership recovery skipped broken.json/.test(message)))
   assert.equal(new VmsRepo(getDb()).get('assigned').vm.owner_user_id, null)
-})
-
-test('write-through hook mirrors persistOauthToVm into DB', () => {
-  seedVmFile('vm-t2')
-  initVmDbSync(project, { watch: false })
-  const vmPath = path.join(project, 'vms', 'vm-t2.json')
-  persistOauthToVm(vmPath, {
-    access_token: 'sk-ant-oat01-NEW',
-    refresh_token: 'sk-ant-ort01-NEW',
-    expires_at: 1893460000,
-  })
-  const repo = new VmsRepo(getDb())
-  const row = repo.get('vm-t2')
-  assert.equal(row.access_token, null)
-  assert.equal(row.refresh_token, null)
-  assert.equal(row.vm.claude.has_access, true)
-  assert.equal(row.vm.claude.has_refresh, true)
-  assert.equal(row.vm.claude.access_token, undefined)
 })
 
 test('vm-registry writes are mirrored (setVmSchedulable)', () => {
@@ -187,10 +169,10 @@ test('reconcile rebuilds missing vm file from DB (restore pull-up)', () => {
   assert.equal(res.rebuilt, 1)
   assert.ok(fs.existsSync(vmPath))
   const back = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
-  assert.equal(back.claude.access_token, undefined)
-  assert.equal(back.claude.has_access, true)
-  assert.equal(back.claude.has_refresh, true)
-  assert.equal(back.claude.email, vm.claude.email)
+  assert.equal(back.codex.access_token, undefined)
+  assert.equal(back.codex.has_access, true)
+  assert.equal(back.codex.has_refresh, true)
+  assert.equal(back.codex.email, vm.codex.email)
 })
 
 test('removeVmFromDb drops the row', () => {
@@ -209,11 +191,11 @@ test('KIN_DB_SECRET encrypts credentials at rest, decrypts on read', () => {
   assert.equal(raw.encrypted, 1)
   assert.equal(raw.access_token, null)
   assert.ok(isEncrypted(raw.vm_json), 'vm_json should be encrypted')
-  assert.doesNotMatch(String(raw.vm_json), /sk-ant-oat01/)
+  assert.doesNotMatch(String(raw.vm_json), /fixture-oat01/)
   const row = new VmsRepo(getDb()).get('vm-t6')
   assert.equal(row.access_token, null)
-  assert.equal(row.vm.claude.has_access, true)
-  assert.equal(row.vm.claude.refresh_token, undefined)
+  assert.equal(row.vm.codex.has_access, true)
+  assert.equal(row.vm.codex.refresh_token, undefined)
 })
 
 test('secure round-trip + tamper detection', () => {
@@ -240,12 +222,12 @@ test('file newer than DB wins on reconcile (mtime compare)', async () => {
   await new Promise((r) => setTimeout(r, 20))
   const vmPath = path.join(project, 'vms', 'vm-t8.json')
   const vm = JSON.parse(fs.readFileSync(vmPath, 'utf8'))
-  vm.claude.access_token = 'sk-ant-oat01-EXTERNAL'
+  vm.codex.access_token = 'fixture-oat01-EXTERNAL'
   fs.writeFileSync(vmPath, JSON.stringify(vm, null, 2))
   const res = reconcileVms(project)
   assert.equal(res.upserted, 1)
   const row = new VmsRepo(getDb()).get('vm-t8')
   assert.equal(row.access_token, null)
-  assert.equal(row.vm.claude.has_access, true)
-  assert.equal(row.vm.claude.access_token, undefined)
+  assert.equal(row.vm.codex.has_access, true)
+  assert.equal(row.vm.codex.access_token, undefined)
 })

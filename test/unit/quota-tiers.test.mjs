@@ -14,6 +14,13 @@ import {
 import { AccountQuota } from '../../src/lib/pool/account-quota.mjs'
 import { buildRouting } from '../../src/lib/admin/panel-api.mjs'
 
+function setWindow(q, id, values) {
+  const acc = q.ensure({account_id:id})
+  const headers = acc.unified.headers ||= {}
+  for (const [window, utilization] of Object.entries(values)) headers[window] = {utilization, status: 'allowed'}
+  q.repo.save(acc)
+}
+
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'kin-tiers-'))
 }
@@ -86,19 +93,6 @@ test('buildRouting returns normalized vm defaults', () => {
   assert.equal(data.vm.allow_tcg, false)
 })
 
-test('buildRouting defaults a missing thinking display to summarized', () => {
-  const data = buildRouting({
-    routingConfig: { sticky: {}, quota: {}, concurrency: {} },
-    stickyRouter: { stats: () => ({ active_sessions: 0 }) },
-  }).data
-  assert.equal(data.compatibility.thinking_display, 'summarized')
-  const pinned = buildRouting({
-    routingConfig: { compatibility: { thinking_display: 'passthrough' } },
-    stickyRouter: { stats: () => ({ active_sessions: 0 }) },
-  }).data
-  assert.equal(pinned.compatibility.thinking_display, 'passthrough')
-})
-
 test('buildRouting exposes effective Codex routing to the panel', () => {
   const data = buildRouting({
     routingConfig: { codex: { clients: { official_codex: 'allow' } } },
@@ -123,18 +117,18 @@ test('canAccept uses per-tier 5h and weekly lines', () => {
   })
   q.ensure({ account_id: 'pro-1' })
   q.setAccountTier('pro-1', 'pro')
-  q.ingestHeaders('pro-1', { 'anthropic-ratelimit-unified-5h-utilization': '0.86' })
+  setWindow(q, 'pro-1', { '5h': 0.86 })
   assert.equal(q.canAccept('pro-1').reason, 'quota_5h_safety')
 
   q.ensure({ account_id: 'max-1' })
   q.setAccountTier('max-1', 'max')
-  q.ingestHeaders('max-1', {
-    'anthropic-ratelimit-unified-5h-utilization': '0.86',
-    'anthropic-ratelimit-unified-7d-utilization': '0.90',
+  setWindow(q, 'max-1', {
+    '5h': 0.86,
+    '7d': 0.90,
   })
   assert.equal(q.canAccept('max-1').ok, true, 'Max 5h/7d stay under 95%')
 
-  q.ingestHeaders('max-1', { 'anthropic-ratelimit-unified-7d-utilization': '0.96' })
+  setWindow(q, 'max-1', { '7d': 0.96 })
   assert.equal(q.canAccept('max-1').reason, 'quota_7d_safety')
 })
 
@@ -143,7 +137,7 @@ test('reloadConfig picks up saved weekly line without process restart shape', ()
   q.ensure({ account_id: 'p' })
   q.setAccountTier('p', 'pro')
   // Pro default 7d line 0.80 + default 0.05 overshoot.
-  q.ingestHeaders('p', { 'anthropic-ratelimit-unified-7d-utilization': '0.86' })
+  setWindow(q, 'p', { '7d': 0.86 })
   assert.equal(q.canAccept('p').reason, 'quota_7d_safety')
   q.reloadConfig({
     quota: { block_on_5h: true, block_on_7d: true },
@@ -220,7 +214,7 @@ test('saving Pro 5h=80% lands on policyFor limit_5h', () => {
   q.ensure({ account_id: 'pro-80' })
   q.setAccountTier('pro-80', 'pro')
   assert.equal(q.policyFor(q.repo.get('pro-80')).limit_5h, 0.8)
-  q.ingestHeaders('pro-80', { 'anthropic-ratelimit-unified-5h-utilization': '0.81' })
+  setWindow(q, 'pro-80', { '5h': 0.81 })
   assert.equal(q.canAccept('pro-80').reason, 'quota_5h_safety')
 })
 
@@ -236,22 +230,19 @@ test('Pro 95% runs one call at a time from 90% and blocks at line + overshoot', 
   })
   q.ensure({ account_id: 'pro-95' })
   q.setAccountTier('pro-95', 'pro')
-  q.ingestHeaders('pro-95', {
-    'anthropic-ratelimit-unified-5h-utilization': '0.9',
-    'anthropic-ratelimit-unified-5h-status': 'allowed',
+  setWindow(q, 'pro-95', {
+    '5h': 0.9,
   })
   assert.equal(q.canAccept('pro-95').ok, true)
   q.inflight.set('pro-95', 1)
   assert.equal(q.canAccept('pro-95').reason, 'quota_band_inflight')
   q.inflight.set('pro-95', 0)
-  q.ingestHeaders('pro-95', {
-    'anthropic-ratelimit-unified-5h-utilization': '0.96',
-    'anthropic-ratelimit-unified-5h-status': 'allowed',
+  setWindow(q, 'pro-95', {
+    '5h': 0.96,
   })
   assert.equal(q.canAccept('pro-95').ok, true, 'past the line but inside the 5% overshoot')
-  q.ingestHeaders('pro-95', {
-    'anthropic-ratelimit-unified-5h-utilization': '1',
-    'anthropic-ratelimit-unified-5h-status': 'allowed',
+  setWindow(q, 'pro-95', {
+    '5h': 1,
   })
   assert.equal(q.canAccept('pro-95').reason, 'quota_5h_safety')
 })

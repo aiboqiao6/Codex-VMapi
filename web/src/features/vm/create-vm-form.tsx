@@ -75,7 +75,7 @@ import {
 /** 「之后」的 5 档，对齐 index.html `createVmFromPage()` 的派生逻辑。 */
 export type CreateVmAfter = 'idle' | 'start' | 'proxy' | 'active' | 'full'
 
-type Platform = 'anthropic' | 'openai'
+type Platform = 'openai'
 
 type CreateVmResponse = {
   id?: string
@@ -122,7 +122,6 @@ export interface CreateVmDraft {
     name: string
     version: string
     note?: string
-    claude_runtime?: string
   }[]
   randomizeHardware: () => void
   randomizing: boolean
@@ -186,15 +185,12 @@ export function useCreateVmDraft({
           name: string
           version: string
           note?: string
-          claude_runtime?: string
         }[]
       }>('/api/panel/browser-options'),
     enabled: browserEnvironment,
   })
   const [platform, setPlatform] = useState<Platform>('openai')
-  const browserKernels = (browserOptions.data?.kernels || []).filter(
-    (k) => platform === 'openai' || k.claude_runtime === 'original-cli-v1'
-  )
+  const browserKernels = browserOptions.data?.kernels || []
   const selectedBrowser = browserKernels.some((k) => k.id === browserKernel)
     ? browserKernel
     : browserKernels[0]?.id || ''
@@ -263,7 +259,7 @@ export function useCreateVmDraft({
             ? { start: false, activate: false, auto_allocate_proxy: true }
             : {}),
           platform,
-          family: platform === 'openai' ? 'codex' : 'claude',
+          family: 'codex',
           ...(nodeId ? { node_id: nodeId } : {}),
           ...(wantsExit && exit.proxyId ? { proxy_id: exit.proxyId } : {}),
           ...createMachinePayload({ runtimeType, memory, vcpus, diskGb }),
@@ -434,7 +430,7 @@ export function draftSpecRows(d: CreateVmDraft): SpecRow[] {
     {
       label: '平台',
       value: (
-        <PlatformChip kind={d.platform === 'openai' ? 'codex' : 'claude'} />
+        <PlatformChip kind='codex' />
       ),
     },
     {

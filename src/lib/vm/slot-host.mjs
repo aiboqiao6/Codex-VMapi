@@ -21,8 +21,6 @@
  *                   slot gets a loopback SOCKS5 that dials from the node itself
  *   syncRun(vm, slotDir)        publish run/ (kernel.json, worker.json, token) where the slot reads it
  *   queueSyncRun(vm, slotDir)   fire-and-forget syncRun
- *   onImport(vm, slotDir)       an imported credential replaces the slot's copy
- *   afterRefresh(vm, slotDir)   the slot rotated its credential; mirror it back
  *   touch(vm, slotDir)          telemetry activity mark
  *
  * A node may be a Mac (`platform: 'darwin'`): its slots are launchd services,
@@ -32,8 +30,6 @@
  *   observe(vm)                 watchdog state of the kernel job
  *   inspect(vm)                 recovery-panel view (same shape as a container inspect)
  *   restartKernel(vm, root)     bounce or (re)load the kernel job
- *   telemetryRunning(vm)        sidecar job state
- *   restartTelemetry(vm, opts)  sidecar on/off
  *
  * Functions are wrapped, not referenced: this module sits in an import cycle
  * with vm-runtime / the kernel supervisor, so bindings are read at call time.
@@ -52,18 +48,14 @@ import {
   destroyNativeSlot,
   inspectNativeSlot,
   nativeSlotPaths,
-  nativeTelemetryRunning,
   observeNativeSlot,
   reloadNativeSlot,
   restartNativeKernel,
-  restartNativeTelemetry,
   startNativeSlot,
   stopNativeSlot,
 } from '../cluster/native-slot.mjs'
 import { ClusterError } from '../cluster/ssh-link.mjs'
 import {
-  pullSlotCredentials,
-  pushSlotCredentials,
   pushSlotFiles,
   pushTelemetryTouch,
   queueSlotPush,
@@ -76,9 +68,7 @@ import {
   stopRemoteSlot,
 } from '../cluster/remote-slot.mjs'
 import {
-  CONTAINER_CC_NODE_BIN,
   CONTAINER_CLI_NODE_BIN,
-  REMOTE_CC_NODE_BIN,
   REMOTE_CLI_NODE_BIN,
 } from './slot-engine.mjs'
 import { destroyVmRuntime, officialCcUidGid, reloadSlotWorker, startVmRuntime, stopVmRuntime } from './vm-runtime.mjs'
@@ -102,7 +92,7 @@ const LOCAL_HOST = Object.freeze({
   nodeId: null,
   bakedKernel: false,
   ownsSocketFiles: true,
-  bins: Object.freeze({ cli: CONTAINER_CLI_NODE_BIN, cc: CONTAINER_CC_NODE_BIN }),
+  bins: Object.freeze({ cli: CONTAINER_CLI_NODE_BIN }),
   supports: () => true,
   dockerEnv: () => undefined,
   dockerApi: () => localDocker(),
@@ -146,8 +136,6 @@ const LOCAL_HOST = Object.freeze({
   // The container bind-mounts vms/<id>/ directly: every local write is already published.
   syncRun: noop,
   queueSyncRun: () => null,
-  onImport: noop,
-  afterRefresh: noop,
   touch: () => null,
 })
 
@@ -157,7 +145,7 @@ function nodeHost(nodeId) {
     nodeId,
     bakedKernel: true,
     ownsSocketFiles: false,
-    bins: { cli: REMOTE_CLI_NODE_BIN, cc: REMOTE_CC_NODE_BIN },
+    bins: { cli: REMOTE_CLI_NODE_BIN },
     supports: (cap) => SLOT_CAPS_NODE.has(cap),
     dockerEnv: () => ({ ...process.env, DOCKER_HOST: `unix://${clusterManager().bridgeSocketPath(nodeId)}` }),
     dockerApi: () => clusterManager().docker(nodeId),
@@ -171,8 +159,6 @@ function nodeHost(nodeId) {
     localExitProxyUrl: () => nodeEgressProxyUrl(nodeId),
     syncRun: (vm, slotDir) => pushSlotFiles(vm, slotDir, ['run']),
     queueSyncRun: (vm, slotDir) => queueSlotPush(vm, slotDir, ['run']),
-    onImport: (vm, slotDir) => pushSlotCredentials(vm, slotDir),
-    afterRefresh: (vm, slotDir) => pullSlotCredentials(vm, slotDir),
     touch: (vm, slotDir) => pushTelemetryTouch(vm, slotDir),
   }
 }
@@ -204,9 +190,6 @@ function nativeHost(nodeId, record) {
         get cli() {
           return `${nativePaths(nodeId, record).payload}/cli-node`
         },
-        get cc() {
-          return `${nativePaths(nodeId, record).payload}/cc-node`
-        },
       }
     },
     slotPaths: (vm) => nativePaths(nodeId, vm),
@@ -225,8 +208,6 @@ function nativeHost(nodeId, record) {
     observe: (vm) => observeNativeSlot(vm),
     inspect: (vm) => inspectNativeSlot(vm),
     restartKernel: (vm, projectRoot, opts) => restartNativeKernel(vm, projectRoot, opts),
-    telemetryRunning: (vm) => nativeTelemetryRunning(vm),
-    restartTelemetry: (vm, opts) => restartNativeTelemetry(vm, opts),
   }
 }
 

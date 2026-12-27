@@ -14,7 +14,7 @@ import { hostProxyUrlForVm } from '../vm/slot-host.mjs'
 import { assertProxyEnvironment, environmentFromProxyGeo, proxyBindingHash } from './proxy-environment.mjs'
 import { pinProxyEndpoint, verifyBrowserNetworkFence, installBrowserNetworkFence, ensureBrowserNetwork, browserNetworkName } from './browser-network.mjs'
 import { mintDisplayTicket } from './browser-display.mjs'
-import { containerProxyUrl, writeCodexKernelConfig } from '../transport/codex-kernel-supervisor.mjs'
+import { writeCodexKernelConfig } from '../transport/codex-kernel-supervisor.mjs'
 import { clearAccountLoginGuard } from '../admin/account-health-monitor.mjs'
 import { markResidentAccountLogin } from '../pool/resident-account-policy.mjs'
 import { nativeReleaseBridge } from '../transport/codex-native-release.mjs'
@@ -68,7 +68,7 @@ async function inspectNamedContainer(name) {
 /** Stage browser support without stopping, deleting, or starting a container. */
 export async function stageLegacyDockerBrowser(root, vm, body, proxyPool) {
   if (hasDockerBrowser(vm)) return vm
-  if (vm.codex_backend !== 'official_native' || vm.node_id || vm.claude_backend || vm.native_handoff_required !== false)
+  if (vm.codex_backend !== 'official_native' || vm.node_id || vm.native_handoff_required !== false)
     throw error('仅支持已迁移的本机 Codex 账号')
   if (vm.status !== 'stopped') throw error('请在维护窗口停止原账号 Docker 后启用浏览器')
   const profile = readHostDeployment(root)
@@ -195,7 +195,7 @@ async function waitForSupervisor(root, vm, inspected) {
   throw error('环境管理进程未就绪', 503)
 }
 async function prepare(root, vm, routing, profile, name) {
-  if (vm.claude_backend || !hasDockerBrowser(vm) || vm.browser_environment.network_policy !== 2 || vm.node_id || vm.native_handoff_required !== false)
+  if (vm.codex_backend !== 'official_native' || !hasDockerBrowser(vm) || vm.browser_environment.network_policy !== 2 || vm.node_id || vm.native_handoff_required !== false)
     throw error('仅允许准备已启用网络保护的新建本机环境')
   if (!accountNetworkAllowed(root, vm.id)) throw error('账号网络保护已开启', 503)
   const base = path.join(root, 'vms', vm.id)

@@ -11,14 +11,10 @@ import {
   normalizeSessionSlots,
   parseSlotEnginePolicyPatch,
   parseSlotPolicyTargets,
-  personaModeFromPreset,
-  resolveCliSystemLayout,
   resolveInferenceEngine,
   resolveKernelDataplane,
   resolveOfficialCcInference,
   resolveSessionSlots,
-  resolveSlotPersonaPreset,
-  slotPersonaModeOverride,
   validateInferenceRoutingPatch,
 } from '../../src/lib/vm/slot-engine.mjs'
 
@@ -57,6 +53,7 @@ function writeVm(root, id, extra = {}) {
     JSON.stringify({
       id,
       name: id,
+      platform: 'openai',
       policy: { maxConcurrency: 2 },
       ...extra,
     }),
@@ -71,94 +68,13 @@ test('vm engine overrides routing, empty inherits rust', () => {
   assert.equal(resolveInferenceEngine({ inference_engine: 'rust' }, { inference: { engine: 'go' } }), 'rust')
 })
 
-test('kernel dataplane defaults wrap and accepts cc and crag', () => {
-  assert.equal(resolveKernelDataplane({}, {}), 'wrap')
-  assert.equal(resolveKernelDataplane({}, { inference: { dataplane: 'crag' } }), 'crag')
-  assert.equal(resolveKernelDataplane({}, { inference: { dataplane: 'cc-node' } }), 'cc')
-  assert.equal(resolveKernelDataplane({ dataplane: 'wrap' }, { inference: { dataplane: 'crag' } }), 'wrap')
+test('retired dataplanes cannot be enabled', () => {
+  assert.equal(resolveKernelDataplane({ platform: 'openai' }, {}), null)
   assert.equal(normalizeKernelDataplane('cli-node'), 'wrap')
-  assert.equal(normalizeKernelDataplane('cc'), 'cc')
-  assert.equal(normalizeKernelDataplane('official-cli'), 'crag')
-  assert.deepEqual(validateInferenceRoutingPatch({ inference: { dataplane: 'nope' } }), [
-    'inference.dataplane 必须是 wrap、cc 或 crag',
-  ])
-  assert.deepEqual(validateInferenceRoutingPatch({ inference: { dataplane: 'cc' } }), [])
-  const patch = parseSlotEnginePolicyPatch({ dataplane: 'cc' })
-  assert.equal(patch.ok, true)
-  assert.equal(patch.patch.dataplane, 'cc')
-  const cragPatch = parseSlotEnginePolicyPatch({ dataplane: 'crag' })
-  assert.equal(cragPatch.ok, true)
-  assert.equal(cragPatch.patch.dataplane, 'crag')
-})
-
-test('resolveCliSystemLayout follows persona_preset, not leftover inject-only', () => {
-  assert.equal(resolveCliSystemLayout({}, {}), 'identity')
-  assert.equal(resolveCliSystemLayout({}, { compatibility: { persona_preset: 'official_full' } }), 'identity')
-  assert.equal(resolveCliSystemLayout({}, { compatibility: { persona_preset: 'official' } }), 'identity')
-  assert.equal(resolveCliSystemLayout({}, { compatibility: { persona_inject: 'rewrite' } }), 'identity')
-  assert.equal(resolveCliSystemLayout({}, { compatibility: { persona_preset: 'zero' } }), 'zero')
-  assert.equal(
-    resolveCliSystemLayout({ persona_preset: 'zero' }, { compatibility: { persona_inject: 'rewrite' } }),
-    'zero',
-  )
-})
-
-test('official_cc inference: rust is always cli-hop; stored go is rust', () => {
-  assert.equal(resolveOfficialCcInference({}, {}), 'cli-hop')
-  assert.equal(resolveOfficialCcInference({}, { official_cc: {} }), 'cli-hop')
-  assert.equal(resolveOfficialCcInference({}, { official_cc: { inference: 'cli-hop' } }), 'cli-hop')
-  assert.equal(
-    resolveOfficialCcInference(
-      { inference_engine: 'go', official_cc_inference: 'http' },
-      { official_cc: { inference: 'cli-hop' } },
-    ),
-    'cli-hop',
-  )
-
-  assert.equal(resolveOfficialCcInference({ inference_engine: 'go' }, {}), 'cli-hop')
-  assert.equal(resolveOfficialCcInference({ inference_engine: 'rust' }, {}), 'cli-hop')
-  assert.equal(resolveOfficialCcInference({ inference_engine: 'rust', official_cc_inference: 'http' }, {}), 'cli-hop')
-  assert.equal(assertCliHopAllowed({}, { official_cc: { inference: 'cli-hop' } }).ok, true)
-  assert.equal(assertCliHopAllowed({ inference_engine: 'rust' }, {}).ok, true)
-  assert.equal(assertCliHopAllowed({ inference_engine: 'go' }, { official_cc: { inference: 'cli-hop' } }).ok, true)
-})
-
-test('setup-token rust slots still cli-hop; only token minting skips CLI', () => {
-  const rust = { inference_engine: 'rust', claude: { mode: 'setup-token' } }
-  assert.equal(resolveInferenceEngine(rust, {}), 'rust')
-  assert.equal(resolveOfficialCcInference(rust, {}), 'cli-hop')
-})
-
-test('slot persona inherit vs override', () => {
-  const routing = { compatibility: { persona_preset: 'official_full' } }
-  assert.equal(resolveSlotPersonaPreset({}, routing), 'official_full')
-  assert.equal(resolveSlotPersonaPreset({ persona_preset: 'zero' }, routing), 'zero')
-  assert.equal(resolveSlotPersonaPreset({ persona_preset: 'official' }, routing), 'official')
-  assert.equal(resolveSlotPersonaPreset({ persona_preset: 'official_full' }, routing), 'official_full')
-  assert.equal(slotPersonaModeOverride({}), null)
-  assert.equal(slotPersonaModeOverride({ persona_preset: 'official' }), 'official_prompt')
-  assert.equal(slotPersonaModeOverride({ persona_preset: 'zero' }), 'zero')
-  assert.equal(slotPersonaModeOverride({ persona_preset: 'official_full' }), 'official_full')
-  assert.equal(personaModeFromPreset('official'), 'official_prompt')
-  assert.equal(personaModeFromPreset('official_full'), 'official_full')
-})
-
-test('persistSlotEnginePolicy writes inherit as deleted fields', () => {
-  const root = makeRoot()
-  const file = writeVm(root, 'vm-01')
-  persistSlotEnginePolicy(root, 'vm-01', { inference_engine: 'rust', persona_preset: 'zero' })
-  let saved = JSON.parse(fs.readFileSync(file, 'utf8'))
-  assert.equal(saved.inference_engine, 'rust')
-  assert.equal(saved.persona_preset, 'zero')
-  assert.equal(summarizeVm(saved).inference_engine, 'rust')
-  assert.equal(summarizeVm(saved).persona_preset, 'zero')
-  persistSlotEnginePolicy(root, 'vm-01', { inference_engine: '', persona_preset: '' })
-  saved = JSON.parse(fs.readFileSync(file, 'utf8'))
-  assert.equal(saved.inference_engine, undefined)
-  assert.equal(saved.persona_preset, undefined)
-  assert.equal(summarizeVm(saved).inference_engine, null)
-  assert.equal(summarizeVm(saved).persona_preset, null)
-  fs.rmSync(root, { recursive: true, force: true })
+  for (const dataplane of ['cc', 'crag', 'cc-node']) {
+    assert.equal(parseSlotEnginePolicyPatch({ dataplane }).ok, false)
+    assert.ok(validateInferenceRoutingPatch({ inference: { dataplane } }).length)
+  }
 })
 
 test('persistSlotEnginePolicyMany updates listed ids only', () => {
@@ -171,41 +87,4 @@ test('persistSlotEnginePolicyMany updates listed ids only', () => {
   const two = JSON.parse(fs.readFileSync(path.join(root, 'vms', 'vm-02.json'), 'utf8'))
   assert.equal(two.inference_engine, undefined)
   fs.rmSync(root, { recursive: true, force: true })
-})
-
-test('patch parsers reject unknown values', () => {
-  assert.equal(parseSlotEnginePolicyPatch({}).ok, false)
-  assert.equal(parseSlotEnginePolicyPatch({ inference_engine: 'kvm' }).ok, false)
-  assert.equal(parseSlotEnginePolicyPatch({ persona_preset: 'custom' }).ok, false)
-  const ok = parseSlotEnginePolicyPatch({ inference_engine: 'inherit', persona_preset: 'official_prompt' })
-  assert.equal(ok.ok, true)
-  assert.equal(ok.patch.inference_engine, '')
-  assert.equal(ok.patch.persona_preset, 'official')
-  const full = parseSlotEnginePolicyPatch({ persona_preset: 'official_full' })
-  assert.equal(full.ok, true)
-  assert.equal(full.patch.persona_preset, 'official_full')
-  const targets = parseSlotPolicyTargets({ ids: ['vm-01', 'vm-01', ''] })
-  assert.deepEqual(targets.ids, ['vm-01'])
-  assert.equal(parseSlotPolicyTargets({ all: true }).all, true)
-  assert.deepEqual(validateInferenceRoutingPatch({ inference: { engine: 'rust' } }), [])
-  assert.ok(validateInferenceRoutingPatch({ inference: { engine: '' } }).length)
-  assert.equal(normalizeInferenceConfig({ engine: 'rust', fallback_to_go: false }).fallback_to_go, false)
-  assert.equal(normalizeInferenceConfig({ engine: 'rust', strict: true }).strict, true)
-  const omitted = normalizeInferenceConfig({ engine: 'go' })
-  assert.equal(omitted.engine, 'rust')
-  assert.equal(omitted.fallback_to_go, false)
-  assert.equal(omitted.eager_start, true)
-  assert.equal(omitted.health_ttl_ms, 2000)
-  assert.equal(omitted.tcp_nodelay, true)
-
-  assert.equal(
-    normalizeInferenceConfig({ eager_start: false, health_ttl_ms: 0, tcp_nodelay: false }).eager_start,
-    false,
-  )
-  assert.equal(normalizeInferenceConfig({ health_ttl_ms: 0 }).health_ttl_ms, 0)
-  assert.ok(validateInferenceRoutingPatch({ inference: { strict: 'true' } }).length)
-  assert.ok(validateInferenceRoutingPatch({ inference: { fallback_to_go: 1 } }).length)
-  assert.ok(validateInferenceRoutingPatch({ inference: { eager_start: 1 } }).length)
-  assert.ok(validateInferenceRoutingPatch({ inference: { health_ttl_ms: -1 } }).length)
-  assert.deepEqual(validateInferenceRoutingPatch({ inference: { eager_start: false, health_ttl_ms: 0 } }), [])
 })

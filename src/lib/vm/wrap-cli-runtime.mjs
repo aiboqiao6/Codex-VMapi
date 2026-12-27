@@ -1,10 +1,4 @@
 /**
- * Wrap inference CLIs live in the slot home, next to the kernel.
- * share/wrap-cli holds both cli-node and cc-node. The dataplane picks which
- * one kernel.json.claude_bin runs:
- *   wrap: cli-node + wrap kin-kernel
- *   cc:   cc-node + wrap kin-kernel
- *   crag: cc-node + share/crag/kin-kernel
  * Engine rust only chooses which process serves /v1. Credentials stay out.
  */
 import fs from 'node:fs'
@@ -15,8 +9,7 @@ import { isCodexVm } from './vm-kind.mjs'
 import { resolveKernelDataplane } from './slot-engine.mjs'
 
 export const WRAP_CLI_BIN = 'cli-node'
-export const CC_NODE_BIN = 'cc-node'
-export const WRAP_CLI_FILES = Object.freeze([WRAP_CLI_BIN, CC_NODE_BIN])
+export const WRAP_CLI_FILES = Object.freeze([WRAP_CLI_BIN])
 export const WRAP_KERNEL_BIN = 'kin-kernel.bin'
 export const WRAP_KERNEL_WRAPPER = 'kin-kernel'
 export const WRAP_GLIBC_DIR = 'glibc239'
@@ -54,39 +47,6 @@ if [ -x "$BIN" ]; then
 fi
 exec "$DIR/${WRAP_KERNEL_WRAPPER}.real" "$@"
 `
-}
-
-export function cragKernelWrapperScript() {
-  return `#!/bin/sh
-DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-BIN="$DIR/${WRAP_KERNEL_BIN}"
-LOADER="$DIR/${WRAP_GLIBC_DIR}/ld-linux-x86-64.so.2"
-if [ -x "$LOADER" ] && [ -x "$BIN" ]; then
-  exec "$LOADER" --library-path "$DIR/${WRAP_GLIBC_DIR}" "$BIN" "$@"
-fi
-if [ -x "$BIN" ]; then
-  exec "$BIN" "$@"
-fi
-exec "$DIR/${WRAP_KERNEL_WRAPPER}.real" "$@"
-`
-}
-
-export function cragTemplateDir(projectRoot) {
-  const env = String(process.env.KIN_CRAG_KERNEL_ROOT || '').trim()
-  if (env) return env
-  if (!projectRoot) return ''
-  return path.join(projectRoot, 'share', 'crag')
-}
-
-export function cragKernelPath(projectRoot) {
-  const env = String(process.env.KIN_CRAG_KERNEL_BIN || '').trim()
-  if (env && isFile(env)) return env
-  const dir = cragTemplateDir(projectRoot)
-  if (!dir) return ''
-  const bin = path.join(dir, 'kin-kernel')
-  if (isFile(bin)) return bin
-  const alt = path.join(dir, WRAP_KERNEL_BIN)
-  return isFile(alt) ? alt : ''
 }
 
 export function wrapCliTemplateDir(projectRoot) {
@@ -173,10 +133,6 @@ export function describeCliPayload(projectRoot, name) {
 
 export function describeCliNodePayload(projectRoot) {
   return describeCliPayload(projectRoot, WRAP_CLI_BIN)
-}
-
-export function describeCcNodePayload(projectRoot) {
-  return describeCliPayload(projectRoot, CC_NODE_BIN)
 }
 
 export function inspectLinuxAmd64Elf(buf) {
@@ -331,94 +287,7 @@ function chownTree(root, uid, gid) {
   walk(root)
 }
 
-function writeCragWrapper(destDir) {
-  const wrapper = path.join(destDir, WRAP_KERNEL_WRAPPER)
-  const body = cragKernelWrapperScript()
-  try {
-    if (fs.readFileSync(wrapper, 'utf8') === body) return
-  } catch {}
-  const tmp = path.join(destDir, `.${WRAP_KERNEL_WRAPPER}.${process.pid}.new`)
-  fs.writeFileSync(tmp, body, { mode: 0o755 })
-  try {
-    fs.unlinkSync(wrapper)
-  } catch (error) {
-    if (error?.code !== 'ENOENT') {
-      try {
-        fs.unlinkSync(tmp)
-      } catch {}
-      throw error
-    }
-  }
-  fs.renameSync(tmp, wrapper)
-}
-
-export function describeCragPayload(projectRoot) {
-  const chosen = cragKernelPath(projectRoot)
-  const info = fileInfo(chosen)
-  return {
-    source: info ? 'sample' : 'missing',
-    path: info?.path || '',
-    size: info?.size || 0,
-    mtime: info?.mtime || '',
-    ok: Boolean(info),
-  }
-}
-
-export function materializeCragKernel(projectRoot, vm, { uid = null, gid = null } = {}) {
-  if (!projectRoot || !vm?.id) {
-    return { ok: false, code: 'vm_required', error: 'projectRoot and vm id required' }
-  }
-  const src = cragKernelPath(projectRoot)
-  if (!src) {
-    return {
-      ok: false,
-      code: 'crag_kernel_missing',
-      error: 'Crag kernel ELF missing (share/crag/kin-kernel)',
-    }
-  }
-  const cliSrc = path.join(wrapCliTemplateDir(projectRoot) || '', CC_NODE_BIN)
-  if (!isFile(cliSrc)) {
-    return {
-      ok: false,
-      code: 'cc_node_missing',
-      error: 'cc-node missing (share/wrap-cli/cc-node)',
-    }
-  }
-  const dest = wrapCliHomeDir(projectRoot, vm.id)
-  fs.mkdirSync(dest, { recursive: true })
-  const kernelChanged = replaceFile(src, path.join(dest, WRAP_KERNEL_BIN))
-  copyFile(cliSrc, path.join(dest, CC_NODE_BIN))
-  writeCragWrapper(dest)
-  chownTree(dest, uid, gid)
-  return {
-    ok: true,
-    dest,
-    src,
-    dataplane: 'crag',
-    changed: kernelChanged,
-    kernel_changed: kernelChanged,
-    glibc_shim: false,
-    wrapper: isFile(path.join(dest, WRAP_KERNEL_WRAPPER)),
-    kernel_bin: isFile(path.join(dest, WRAP_KERNEL_BIN)),
-  }
-}
-
-export function replaceCragKernelBinary(projectRoot, buf) {
-  const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || [])
-  const check = inspectLinuxAmd64Elf(bytes)
-  if (!check.ok) {
-    return { ok: false, code: check.code || 'kernel_not_elf', error: check.error }
-  }
-  const destDir = cragTemplateDir(projectRoot)
-  if (!destDir) return { ok: false, code: 'crag_template_missing', error: 'crag kernel dir unset' }
-  fs.mkdirSync(destDir, { recursive: true })
-  const dest = path.join(destDir, 'kin-kernel')
-  writeKernelBytes(dest, bytes)
-  return { ok: true, written: [dest], size: bytes.length, dataplane: 'crag' }
-}
-
 export function materializeSlotDataplane(projectRoot, vm, dataplane, opts = {}) {
-  if (dataplane === 'crag') return materializeCragKernel(projectRoot, vm, opts)
   return materializeWrapCli(projectRoot, vm, opts)
 }
 
@@ -555,7 +424,6 @@ export function describeWrapSample(projectRoot) {
     meta,
     kernel: describeKernelPayload(projectRoot),
     cli_node: describeCliNodePayload(projectRoot),
-    cc_node: describeCcNodePayload(projectRoot),
   }
 }
 
@@ -579,7 +447,7 @@ export function makeWrapSample(projectRoot, { glibcFromDir = '' } = {}) {
   if (!check.ok) {
     return {
       ...check,
-      error: `${check.error}。单独制作需要 share/wrap-cli 已有 cli-node 和 cc-node；kernel 可从主机 kin-kernel 补。不要从正在跑 wrap 的槽原地覆盖。`,
+      error: `${check.error}。单独制作需要 share/wrap-cli 已有 cli-node；kernel 可从主机 kin-kernel 补。不要从正在跑 wrap 的槽原地覆盖。`,
     }
   }
   fs.writeFileSync(
@@ -710,10 +578,6 @@ export function replaceCliNodeBinary(projectRoot, buf) {
   return replaceNamedCliBinary(projectRoot, buf, WRAP_CLI_BIN)
 }
 
-export function replaceCcNodeBinary(projectRoot, buf) {
-  return replaceNamedCliBinary(projectRoot, buf, CC_NODE_BIN)
-}
-
 function kernelWouldChange(src, dest) {
   if (!src || !isFile(src)) return false
   if (!isFile(dest)) return true
@@ -723,18 +587,13 @@ function kernelWouldChange(src, dest) {
 
 export function inspectKernelChanges(projectRoot, vms, { routing } = {}) {
   const sample = describeWrapSample(projectRoot)
-  const crag = describeCragPayload(projectRoot)
   const items = []
   for (const vm of vms || []) {
     if (isCodexVm(vm)) continue
     const dataplane = resolveKernelDataplane(vm, routing) || 'wrap'
     const dest = path.join(wrapCliHomeDir(projectRoot, vm.id), WRAP_KERNEL_BIN)
-    const src = dataplane === 'crag' ? crag.path : kernelPayloadPath(sample.dir, projectRoot)
-    if (dataplane === 'crag' && !crag.ok) {
-      items.push({ id: vm.id, dataplane, ok: false, code: 'crag_kernel_missing', kernel_changed: false })
-      continue
-    }
-    if (dataplane !== 'crag' && !sample.ok) {
+    const src = kernelPayloadPath(sample.dir, projectRoot)
+    if (!sample.ok) {
       items.push({ id: vm.id, dataplane, ok: false, code: sample.code, kernel_changed: false })
       continue
     }
@@ -756,23 +615,12 @@ export function inspectKernelChanges(projectRoot, vms, { routing } = {}) {
 
 export function syncWrapSample(projectRoot, vms, { uidOf, routing } = {}) {
   const sample = describeWrapSample(projectRoot)
-  const crag = describeCragPayload(projectRoot)
   const items = []
   for (const vm of vms || []) {
     if (isCodexVm(vm)) continue
     const dataplane = resolveKernelDataplane(vm, routing) || 'wrap'
     if ((dataplane === 'wrap' || dataplane === 'cc') && !sample.ok) {
       items.push({ id: vm.id, dataplane, ok: false, code: sample.code, error: sample.error })
-      continue
-    }
-    if (dataplane === 'crag' && !crag.ok) {
-      items.push({
-        id: vm.id,
-        dataplane,
-        ok: false,
-        code: 'crag_kernel_missing',
-        error: crag.error || 'Crag kernel ELF missing (share/crag/kin-kernel)',
-      })
       continue
     }
     const uid = typeof uidOf === 'function' ? uidOf(vm) : null
@@ -791,7 +639,6 @@ export function syncWrapSample(projectRoot, vms, { uidOf, routing } = {}) {
     changed: changed.length > 0,
     src: sample.dir,
     meta: sample.meta,
-    crag,
     total: items.length,
     ok_count: items.length - failed.length,
     failed_count: failed.length,

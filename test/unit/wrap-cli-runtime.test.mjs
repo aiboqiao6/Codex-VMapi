@@ -6,7 +6,6 @@ import path from 'node:path'
 import {
   WRAP_CLI_BIN,
   WRAP_CLI_FILES,
-  CC_NODE_BIN,
   captureWrapSample,
   inspectLinuxAmd64Elf,
   inspectWrapCliDir,
@@ -57,7 +56,7 @@ function fakeElf64Amd64(payload = 'host-kernel') {
   return buf
 }
 
-test('materializeWrapCli copies both CLIs into slot home', () => {
+test('materializeWrapCli copies the CLI into slot home', () => {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-wrap-cli-'))
   try {
     seedTemplate(project)
@@ -67,49 +66,9 @@ test('materializeWrapCli copies both CLIs into slot home', () => {
     const dest = wrapCliHomeDir(project, 'vm-13')
     assert.equal(result.dest, dest)
     assert.equal(fs.existsSync(path.join(dest, WRAP_CLI_BIN)), true)
-    assert.equal(fs.readFileSync(path.join(dest, CC_NODE_BIN), 'utf8'), 'cc-node')
     assert.equal(fs.existsSync(path.join(dest, 'kin-kernel')), true)
     const mode = fs.statSync(path.join(dest, WRAP_CLI_BIN)).mode & 0o111
     assert.ok(mode !== 0)
-  } finally {
-    fs.rmSync(project, { recursive: true, force: true })
-  }
-})
-
-test('crag materialize copies the crag kernel and cc-node', () => {
-  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-crag-cc-'))
-  try {
-    seedTemplate(project)
-    fs.mkdirSync(path.join(project, 'share', 'crag'), { recursive: true })
-    fs.writeFileSync(path.join(project, 'share', 'crag', 'kin-kernel'), 'crag-kernel')
-    const result = materializeSlotDataplane(project, { id: 'vm-13' }, 'crag')
-    assert.equal(result.ok, true)
-    const dest = wrapCliHomeDir(project, 'vm-13')
-    assert.equal(fs.readFileSync(path.join(dest, 'kin-kernel.bin'), 'utf8'), 'crag-kernel')
-    assert.equal(fs.readFileSync(path.join(dest, CC_NODE_BIN), 'utf8'), 'cc-node')
-  } finally {
-    fs.rmSync(project, { recursive: true, force: true })
-  }
-})
-test('crag inspection reports a change and sync marks the kernel for restart', () => {
-  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-crag-change-'))
-  try {
-    seedTemplate(project)
-    const crag = path.join(project, 'share', 'crag', 'kin-kernel')
-    fs.mkdirSync(path.dirname(crag), { recursive: true })
-    fs.writeFileSync(crag, 'crag-kernel')
-    const vm = { id: 'vm-13', dataplane: 'crag' }
-    assert.equal(syncWrapSample(project, [vm]).items[0].kernel_changed, true)
-    const dest = path.join(wrapCliHomeDir(project, 'vm-13'), 'kin-kernel.bin')
-    const before = fs.readFileSync(dest)
-    fs.writeFileSync(crag, 'crag-kernel-next')
-    const checked = inspectKernelChanges(project, [vm])
-    assert.equal(checked.changed_count, 1)
-    assert.deepEqual(fs.readFileSync(dest), before)
-    const synced = syncWrapSample(project, [vm])
-    assert.equal(synced.items[0].kernel_changed, true)
-    assert.equal(fs.readFileSync(dest, 'utf8'), 'crag-kernel-next')
-    assert.equal(syncWrapSample(project, [vm]).items[0].kernel_changed, false)
   } finally {
     fs.rmSync(project, { recursive: true, force: true })
   }
@@ -233,7 +192,7 @@ test('captureWrapSample promotes a proven slot into share/wrap-cli', () => {
   }
 })
 
-test('legacy VM ids are included in fleet wrap synchronization', () => {
+test('legacy slots and Codex accounts stay out of fleet wrap synchronization', () => {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-wrap-cli-legacy-vm-'))
   try {
     seedTemplate(project)
@@ -241,14 +200,13 @@ test('legacy VM ids are included in fleet wrap synchronization', () => {
     fs.mkdirSync(vmDir, { recursive: true })
     fs.writeFileSync(path.join(vmDir, 'active.json'), JSON.stringify({ active_vm: 'legacy-slot' }))
     fs.writeFileSync(path.join(vmDir, 'legacy-slot.json'), JSON.stringify({ id: 'legacy-slot', name: 'legacy-slot' }))
-    fs.writeFileSync(path.join(vmDir, 'vm-01.json'), JSON.stringify({ id: 'vm-01', name: 'vm-01' }))
+    fs.writeFileSync(path.join(vmDir, 'vm-01.json'), JSON.stringify({ id: 'vm-01', name: 'vm-01', platform: 'openai' }))
     const synced = syncWrapSample(project, listVms(project))
     assert.equal(synced.ok, true)
-    assert.deepEqual(synced.items.map((item) => item.id).sort(), ['legacy-slot', 'vm-01'])
-    assert.equal(
-      fs.readFileSync(path.join(wrapCliHomeDir(project, 'legacy-slot'), 'kin-kernel.bin'), 'utf8'),
-      'kin-kernel',
-    )
+    assert.deepEqual(synced.items, [])
+    for (const id of ['legacy-slot', 'vm-01']) {
+      assert.equal(fs.existsSync(path.join(wrapCliHomeDir(project, id), 'kin-kernel.bin')), false)
+    }
   } finally {
     fs.rmSync(project, { recursive: true, force: true })
   }

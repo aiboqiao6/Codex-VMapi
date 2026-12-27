@@ -198,7 +198,6 @@ export type VmPhysicalFeatures = {
 }
 
 export type Vm = {
-  claude_backend?: 'original_cli' | null
   browser_environment?: {
     schema: number
     kernel: string
@@ -262,7 +261,6 @@ export type Vm = {
    */
   credential_mode?: string
   /** 仅为兼容旧数据保留 —— gateway 侧只有一处读取兜底，零写入点。新代码勿依赖。 */
-  claude_mode?: string
   /** 可经 `PATCH /vms/:id` 热改；重置为默认要发空串 `''`，发 `null` 会 400。 */
   auth_scheme?: string
   availability?: {
@@ -327,40 +325,21 @@ export type Vm = {
     credits?: Array<{ expires_at?: string }>
     fetched_at?: string
   } | null
-  /** 限额重置按钮。setup-token 标签但 scope 含 user:profile 时也为 true。 */
-  can_claude_reset?: boolean
-  claude_reset_credits?: {
-    eligible?: boolean
-    available_count?: number
-    credits?: Array<{
-      label?: string
-      resets_left?: number
-      starts_at?: string
-      expires_at?: string
-      clears?: string[]
-      redeemable?: boolean
-    }>
-    cooldown_until?: string
-    weekly_resets_at?: string
-    fetched_at?: string
-  } | null
   near_limit?: boolean
   fable?: Record<string, unknown>
   weekly_split?: Record<string, unknown>
   account_tier?: string
   /** Complete official usage: true = Max, false = Pro, null = unconfirmed. */
   usage_has_fable?: boolean | null
-  /** anthropic | openai。缺省按 Claude 槽展示。 */
   platform?: string | null
-  /** claude | codex */
   family?: string | null
   codex_kernel?: boolean
   inference_engine?: 'go' | 'rust' | null
   resolved_inference_engine?: 'go' | 'rust' | null
   persona_preset?: string | null
   resolved_persona_preset?: string | null
-  dataplane?: 'wrap' | 'cc' | 'crag' | null
-  resolved_dataplane?: 'wrap' | 'cc' | 'crag' | null
+  dataplane?: 'wrap' | null
+  resolved_dataplane?: 'wrap' | null
   kernel?: string
   /** docker | kvm。缺省按 docker 展示。 */
   runtime_type?: RuntimeType | null
@@ -479,7 +458,7 @@ export type Vm = {
   official_cc?: OfficialCcStatus
   /**
    * Codex 会话上限快照；`session_active`/`session_max` 是它的扁平化镜像。
-   * Claude 行不带这三项，席位看 `seats_*`。
+   * 旧记录不带这三项，席位看 `seats_*`。
    */
   sessions?: { active?: number; max?: number }
   session_active?: number
@@ -632,7 +611,6 @@ export type VmSeedSettings = {
   required_env?: Record<string, string>
   note?: string
   settings_json?: Record<string, unknown> | null
-  claude_setting?: string | null
   kin_seed?: Record<string, unknown> | null
   [key: string]: unknown
 }
@@ -721,6 +699,18 @@ export type VmSchedulingInherited = {
 }
 
 export type OpenAIQuotaPolicy = {
+  login_protection_enabled?: boolean
+  login_protection_minutes?: number
+  reset_protection_enabled?: boolean
+  reset_threshold_percent?: number
+  reset_protection_minutes?: number
+  near_limit_points?: number
+  near_limit_concurrency?: number
+  quota_cache_seconds?: number
+  sync_interval_seconds?: number
+  weekly_credits_enabled?: boolean
+  credit_cache_minutes?: number
+  rate_limit_seconds?: number
   limit_5h: number
   limit_7d: number
   max_concurrency: number

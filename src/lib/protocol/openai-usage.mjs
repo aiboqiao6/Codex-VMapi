@@ -104,7 +104,7 @@ export function openaiChatUsageFromExtract(extracted) {
   return out
 }
 
-export function openaiAnthropicUsageFromExtract(extracted) {
+export function disjointUsageFromExtract(extracted) {
   if (!extracted) return { input_tokens: 0, output_tokens: 0 }
   const cached = extracted.cached_tokens || 0
   const written = extracted.cache_write_tokens || 0
@@ -148,7 +148,7 @@ export function disjointOpenaiUsage(usage) {
   if (!isOpenaiWireUsage(usage)) return usage
   const extracted = extractOpenaiUsage(usage)
   if (!extracted) return usage
-  const converted = openaiAnthropicUsageFromExtract(extracted)
+  const converted = disjointUsageFromExtract(extracted)
   const out = { ...usage, ...converted }
   delete out.input_tokens_details
   delete out.prompt_tokens_details

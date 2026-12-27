@@ -69,7 +69,7 @@ export const CODEX_DEFAULT_PARK_MS = 60_000
  * soonest window reset. `waiveWindowCaps` (spendable credits) ignores the
  * window caps; an explicit park still holds.
  */
-export function codexQuotaPark(extra = {}, now = Date.now(), { waiveWindowCaps = false } = {}) {
+export function codexQuotaPark(extra = {}, now = Date.now(), { waiveWindowCaps = false, fallbackMs = CODEX_DEFAULT_PARK_MS } = {}) {
   const limits = normalizeCodexLimits(extraToCodexSnapshot(extra))
   let until = null
   let liveCap = false
@@ -84,7 +84,7 @@ export function codexQuotaPark(extra = {}, now = Date.now(), { waiveWindowCaps =
   const manual = Date.parse(extra?.codex_limited_until || '')
   const manualLive = Number.isFinite(manual) && manual > now
   if (manualLive && (until == null || manual < until)) until = manual
-  if (liveCap && until == null && !Number.isFinite(manual)) until = now + CODEX_DEFAULT_PARK_MS
+  if (liveCap && until == null && !Number.isFinite(manual)) until = now + fallbackMs
   return { limited: until != null, until }
 }
 
@@ -144,10 +144,10 @@ export function codexCreditsFromHeaders(headers = {}, now = Date.now()) {
  * A fresh reading that says the account can still buy past its 5h/7d windows.
  * It only earns the slot another try; the upstream 429 stays the authority.
  */
-export function hasSpendableCodexCredits(vm, now = Date.now()) {
+export function hasSpendableCodexCredits(vm, now = Date.now(), ttlMs = CODEX_CREDITS_TTL_MS) {
   const credits = vm?.codex?.credits ?? vm?.codex_credits
   const fetchedAt = Date.parse(credits?.fetched_at || '')
-  if (!Number.isFinite(fetchedAt) || now - fetchedAt > CODEX_CREDITS_TTL_MS) return false
+  if (!Number.isFinite(fetchedAt) || now - fetchedAt > ttlMs) return false
   return credits.unlimited === true || credits.has_credits === true
 }
 

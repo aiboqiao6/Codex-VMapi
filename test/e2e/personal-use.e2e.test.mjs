@@ -7,7 +7,7 @@ test('relay policy applies to inference only, including aliases and WS handshake
   const gw = await startGateway()
   t.after(() => gw.stop())
   const headers = { 'user-agent': 'CcManju API/2.0' }
-  for (const route of ['messages', 'responses', 'chat/completions', 'completions',
+  for (const route of ['responses', 'chat/completions', 'completions',
     'alpha/search', 'images/generations', 'images/edits']) {
     for (const prefix of ['/', '/v1/']) {
       const result = await api(gw, 'POST', prefix + route, { headers, body: {} })

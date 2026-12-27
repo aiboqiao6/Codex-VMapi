@@ -15,7 +15,6 @@ import {
   setVmSchedulable,
   waitForSlotDrain,
 } from '../../src/lib/vm/vm-registry.mjs'
-import { restoreScheduleAfterLiveCredential } from '../../src/lib/oauth/oauth-credentials.mjs'
 
 afterEach(() => {
   setManualScheduleWins(true)
@@ -47,7 +46,7 @@ test('auto cannot override a manual lock; panel source can', () => {
       id: 'vm-01',
       status: 'running',
       schedulable: true,
-      claude: { has_access: true, has_refresh: true },
+      platform: 'openai', codex: { has_access: true, has_refresh: true },
     }),
   )
 
@@ -74,7 +73,7 @@ test('kernel update hold restores the previous schedule without an auto unlock',
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-kernel-hold-'))
   const file = path.join(project, 'vms', 'vm-01.json')
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, JSON.stringify({ id: 'vm-01', status: 'running', schedulable: true }))
+  fs.writeFileSync(file, JSON.stringify({ id: 'vm-01', platform: 'openai', status: 'running', schedulable: true }))
   const held = setVmSchedulable(project, 'vm-01', false, 'kernel_update', {
     preserveStatus: true,
     source: 'force',
@@ -91,11 +90,11 @@ test('a failed kernel hold restores only the slots it paused', async () => {
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-kernel-hold-fail-'))
   const dir = path.join(project, 'vms')
   fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(path.join(dir, 'vm-01.json'), JSON.stringify({ id: 'vm-01', status: 'running', schedulable: true }))
+  fs.writeFileSync(path.join(dir, 'vm-01.json'), JSON.stringify({ id: 'vm-01', platform: 'openai', status: 'running', schedulable: true }))
   fs.writeFileSync(
     path.join(dir, 'vm-02.json'),
     JSON.stringify({
-      id: 'vm-02',
+      id: 'vm-02', platform: 'openai',
       status: 'running',
       schedulable: false,
       schedule_manual: true,
@@ -112,22 +111,4 @@ test('a failed kernel hold restores only the slots it paused', async () => {
   assert.equal(manual.schedulable, false)
   assert.equal(manual.schedule_disabled_reason, 'disabled')
   fs.rmSync(project, { recursive: true, force: true })
-})
-
-test('restoreScheduleAfterLiveCredential keeps a manual lock', () => {
-  const vm = {
-    status: 'paused',
-    schedulable: false,
-    schedule_manual: true,
-    schedule_disabled_reason: 'oauth_cleared',
-    claude: { has_access: true, has_refresh: true },
-  }
-  restoreScheduleAfterLiveCredential(vm)
-  assert.equal(vm.schedulable, false)
-  assert.equal(vm.schedule_disabled_reason, 'oauth_cleared')
-
-  setManualScheduleWins(false)
-  restoreScheduleAfterLiveCredential(vm)
-  assert.equal(vm.schedulable, true)
-  assert.equal(vm.schedule_disabled_reason, null)
 })

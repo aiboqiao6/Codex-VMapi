@@ -50,3 +50,31 @@ it('blocks missing and invalid numbers before JSON can turn them into null', () 
     settingsValidation({ logging: { retain_days: 2, debug_retain_days: 3 } })
   ).toBeTruthy()
 })
+
+it('sends only the changed quota fields and blocks invalid protection inputs', () => {
+  const baseline = {
+    codex: {
+      quota: {
+        limit_5h: 0.95,
+        max_concurrency: 3,
+        reset_threshold_percent: 70,
+      },
+    },
+  }
+  const draft = structuredClone(baseline)
+  draft.codex.quota.reset_threshold_percent = 60
+  expect(settingsPatch(draft, baseline)).toEqual({
+    codex: { quota: { reset_threshold_percent: 60 } },
+  })
+  for (const quota of [
+    { reset_threshold_percent: '' },
+    { quota_cache_seconds: -1 },
+    { rate_limit_seconds: 0 },
+    { login_protection_minutes: 1.5 },
+    { limit_5h: 0.96 },
+    { limit_7d: 1.01 },
+    { weekly_credits_enabled: 1 },
+  ])
+    expect(settingsValidation({ codex: { quota } })).toBeTruthy()
+  expect(settingsValidation(draft)).toBeUndefined()
+})

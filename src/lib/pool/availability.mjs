@@ -36,13 +36,13 @@ function liveAccessTtlMs(vm = {}, workerCredential = {}, expiresAt = null) {
   return (
     expiresAtToMs(expiresAt) ||
     expiresAtToMs(workerCredential?.expires_at) ||
-    expiresAtToMs(vm?.claude?.expires_at) ||
+    expiresAtToMs(vm?.codex?.expires_at) ||
     expiresAtToMs(vm?.expires_at)
   )
 }
 
 function currentRefreshError(vm = {}, refreshError = null) {
-  return refreshError || vm?.claude?.refresh_error || vm?.refresh_error || null
+  return refreshError || vm?.codex?.refresh_error || vm?.refresh_error || null
 }
 
 /** True when the slot already has a live access ticket after a later refresh. */
@@ -50,7 +50,7 @@ export function isLiveRefreshedAccess({ vm = {}, expiresAt = null, workerCredent
   const expMs = liveAccessTtlMs(vm, workerCredential || {}, expiresAt)
   if (!expMs || expMs <= now) return false
   if (workerCredential?.needs_refresh === true) return false
-  return !!(workerCredential?.has_access || vm?.claude?.has_access || vm?.has_token)
+  return !!(workerCredential?.has_access || vm?.codex?.has_access || vm?.has_token)
 }
 
 export function isCredentialRefreshFailed({
@@ -71,8 +71,8 @@ export function isCredentialRefreshFailed({
     vm,
     {
       schedule_disabled_reason: scheduleDisabledReason ?? vm.schedule_disabled_reason,
-      has_token: !!(vm?.has_token || vm?.has_access || vm?.claude?.has_access || workerCredential?.has_access),
-      expiresAt: expiresAt || vm?.expires_at || vm?.claude?.expires_at || workerCredential?.expires_at,
+      has_token: !!(vm?.has_token || vm?.has_access || vm?.codex?.has_access || workerCredential?.has_access),
+      expiresAt: expiresAt || vm?.expires_at || vm?.codex?.expires_at || workerCredential?.expires_at,
     },
     now,
   )
@@ -85,7 +85,7 @@ export function isCredentialRefreshFailed({
   const staleProbe = probeOlderThanRefresh(
     {
       last_probe: probe,
-      refreshed_at: refreshedAt || vm?.claude?.refreshed_at || vm?.refreshed_at || null,
+      refreshed_at: refreshedAt || vm?.codex?.refreshed_at || vm?.refreshed_at || null,
     },
     { last_probe: probe },
   )
@@ -149,7 +149,6 @@ function quotaWindows(quota = {}, account = {}) {
     utilization_7d: w7.utilization,
     status_5h: w5.status,
     status_7d: w7.status,
-    weekly_split: quota.weekly_split || account.weekly_split || u.weekly_split,
     reset_5h: w5.reset,
     reset_7d: w7.reset,
     last_used_at: account.last_used_at || quota.last_used_at || null,
@@ -252,9 +251,9 @@ export function evaluateAccount({
   account = account || {}
   quota = quota || {}
   vm = vm || {}
-  const claude = vm.claude || {}
-  const token = hasToken ?? !!(vm.has_token || claude.has_access)
-  const refresh = hasRefresh ?? !!(vm.has_refresh || claude.has_refresh)
+  const credential = vm.codex || {}
+  const token = hasToken ?? !!(vm.has_token || credential.has_access)
+  const refresh = hasRefresh ?? !!(vm.has_refresh || credential.has_refresh)
   const disabledReason = scheduleDisabledReason ?? vm.schedule_disabled_reason ?? null
   const leftoverQuotaOff = isLeftoverQuotaScheduleOff(vm, disabledReason)
   const inPool = leftoverQuotaOff || (schedulable ?? vm.schedulable) !== false
@@ -290,9 +289,9 @@ export function evaluateAccount({
     lastProbe: probe,
     refreshed_at: refreshedAt,
     schedule_disabled_reason: disabledReason,
-    cooldown_reason: cooldownReason || account.cooldown_reason || claude.temp_unschedulable_reason || null,
+    cooldown_reason: cooldownReason || account.cooldown_reason || credential.temp_unschedulable_reason || null,
     refresh_error: diskRefreshError,
-    runtime: { cooldown_reason: cooldownReason || account.cooldown_reason || claude.temp_unschedulable_reason || null },
+    runtime: { cooldown_reason: cooldownReason || account.cooldown_reason || credential.temp_unschedulable_reason || null },
     worker_credential: { last_error: workerLastError, ...(workerCredential || {}) },
   }
   if (isGrantRevoked(revokeExtras, { last_probe: probe })) {
@@ -425,18 +424,7 @@ export function evaluateAccount({
     })
   }
 
-  const split = q.weekly_split
-  if (split?.enabled && split.mode === 'fable_only') {
-    return finish(base, {
-      key: 'quota',
-      text: '普通限制',
-      accept: true,
-      usable: true,
-      reason: 'weekly_split_regular',
-    })
-  }
-
-  const tempUntil = Number(claude.temp_unschedulable_until || vm.temp_unschedulable_until || 0)
+  const tempUntil = Number(credential.temp_unschedulable_until || vm.temp_unschedulable_until || 0)
   const coolUntil = Math.max(
     Number(cooldownUntil || account.cooldown_until || vm.cooldown_until || 0),
     tempUntil > now ? tempUntil : 0,
@@ -445,7 +433,7 @@ export function evaluateAccount({
     const reason =
       cooldownReason ||
       account.cooldown_reason ||
-      claude.temp_unschedulable_reason ||
+      credential.temp_unschedulable_reason ||
       vm.temp_unschedulable_reason ||
       null
     const leftoverRevokeCool =

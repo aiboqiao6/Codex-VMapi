@@ -4,6 +4,7 @@
  * success/failure α=0.2, capacity reject α=0.4, 15 minute half-life.
  */
 
+import { EventEmitter } from 'node:events'
 import { accountTests } from '../admin/account-test-control.mjs'
 
 const FAILURE_ALPHA = 0.2
@@ -13,7 +14,22 @@ const RPM_WINDOW_MS = 60_000
 
 export const OPENAI_MAX_WAITERS = 100
 
+export const codexCapacityEvents = new EventEmitter()
 const slots = new Map()
+
+export function codexCapacitySnapshot() {
+  const seats = Object.create(null)
+  for (const [id, slot] of slots) {
+    if (slot.inFlight) seats[id] = { inflight: slot.inFlight, queue_depth: 0, conc_waiting: 0 }
+  }
+  for (const waiter of waiters) {
+    if (!waiter.home) continue
+    const row = seats[waiter.home] ??= { inflight: 0, queue_depth: 0, conc_waiting: 0 }
+    row.queue_depth++
+  }
+  return { seats, global_queue_depth: waiters.length, queue_max: OPENAI_MAX_WAITERS }
+}
+
 const proxyInFlight = new Map()
 
 export function openAIProxyInFlight(id) {
@@ -155,9 +171,11 @@ export function tryAcquireOpenAISlot(
       // A failed quota refresh did not produce usable capacity. Avoid waking another
       // waiter just to probe the same unavailable account in a tight loop.
       if (notify) wakeOpenAIWaiter(lease.id)
+      codexCapacityEvents.emit('change')
     },
   }
   slot.leases.add(lease)
+  codexCapacityEvents.emit('change')
   return lease
 }
 
@@ -172,6 +190,7 @@ export function wakeOpenAIWaiter(releasedId = null) {
   if (index < 0) return
   const [next] = waiters.splice(index, 1)
   next?.wake()
+  codexCapacityEvents.emit('change')
 }
 
 /**
@@ -188,7 +207,10 @@ export function waitForOpenAICapacity({ deadline, signal = null, home = null } =
       clearTimeout(timer)
       signal?.removeEventListener?.('abort', onAbort)
       const at = waiters.indexOf(entry)
-      if (at >= 0) waiters.splice(at, 1)
+      if (at >= 0) {
+        waiters.splice(at, 1)
+        codexCapacityEvents.emit('change')
+      }
     }
     const onAbort = () => {
       cleanup()
@@ -207,6 +229,7 @@ export function waitForOpenAICapacity({ deadline, signal = null, home = null } =
     )
     timer.unref?.()
     waiters.push(entry)
+    codexCapacityEvents.emit('change')
     if (signal?.aborted) onAbort()
     else signal?.addEventListener?.('abort', onAbort, { once: true })
   })

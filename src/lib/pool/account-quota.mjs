@@ -1,9 +1,5 @@
 /**
- * Per-account Claude usage quota tracker (SQLite-backed).
- *
- * Scheduling and list Extra come from Messages response headers.
- * Official GET /api/oauth/usage is a manual calibration hop that writes
- * Extra (÷100) after a cache hit/miss.
+ * Per-account usage quota tracker (SQLite-backed).
  *
  * Persistent state → `accounts` + `account_allocations` tables.
  * Transient state (inflight counters, RPM buckets) stays in memory.
@@ -11,10 +7,8 @@
 
 import { resolveStoreDb } from '../db/database.mjs'
 import { AccountsRepo } from '../db/repos/accounts-repo.mjs'
-import { computeWeeklySplit, weeklySplitConfig } from './weekly-split.mjs'
 import {
   applyEffectiveWindows,
-  extraHeadersFromLimitError,
   extraIsLiveOpen,
   headerHardBlocked,
   headerWindow,
@@ -26,17 +20,8 @@ import {
   wipeElapsedHeaderWindows,
 } from './quota-window.mjs'
 import { accountTierKey, isNearLimit, normalizeTiers, resolveTierPolicy } from './quota-tiers.mjs'
-import { resolvePolicyModelId } from '../protocol/model-policy.mjs'
 import { SessionLimitRegistry } from './session-limit.mjs'
 import { applyVmQuotaConfig, applyVmQuotaPolicy } from './vm-quota-override.mjs'
-import {
-  isFablePlanDenied,
-  isInventedFableWindow,
-  isOfficialUsageRateLimited,
-  usageErrorText,
-} from '../oauth/crs-usage-probe.mjs'
-import { normalizeUsage } from '../admin/usage-metrics.mjs'
-import { disjointOpenaiUsage } from '../protocol/openai-usage.mjs'
 import { isTestProbeSource } from './schedule-eligibility.mjs'
 import {
   estimateRequestRisk,
@@ -54,7 +39,6 @@ import {
   worstGateZone,
 } from './quota-gate.mjs'
 
-export { extraHeadersFromLimitError }
 export { estimateRequestRisk }
 
 export class AccountQuota {
@@ -160,122 +144,6 @@ export class AccountQuota {
     return acc
   }
 
-  /**
-   * Update from Anthropic response headers (unified OAuth stats).
-   * headers: Headers | plain object (lower-cased keys preferred)
-   */
-  ingestHeaders(accountId, headers, usageBody = null, extra = {}) {
-    const acc = this.ensure({ account_id: accountId })
-    const h = normalizeHeaders(headers)
-    acc.unified.headers = acc.unified.headers || {}
-    acc.unified.header_stall = 0
-
-    const countRequest = extra.countRequest !== false
-    const exhausted = extra.exhausted === true || isUnifiedRejected(h)
-    const writeExtra = countRequest || exhausted
-    const u5 = num(h['anthropic-ratelimit-unified-5h-utilization'])
-    const u7 = num(h['anthropic-ratelimit-unified-7d-utilization'])
-    let sampled = false
-    if (exhausted) {
-      dropElapsedReset(acc, '5h', h['anthropic-ratelimit-unified-5h-reset'])
-      dropElapsedReset(acc, '7d', h['anthropic-ratelimit-unified-7d-reset'])
-    }
-    if (
-      writeExtra &&
-      (u5 != null || h['anthropic-ratelimit-unified-5h-status'] || h['anthropic-ratelimit-unified-5h-reset'])
-    ) {
-      writeHeaderWindow(acc, '5h', {
-        utilization: u5,
-        reset: h['anthropic-ratelimit-unified-5h-reset'],
-        status: h['anthropic-ratelimit-unified-5h-status'] || (u5 != null ? statusFromUtil(u5) : null),
-      })
-      sampled = true
-    }
-    if (
-      writeExtra &&
-      (u7 != null || h['anthropic-ratelimit-unified-7d-status'] || h['anthropic-ratelimit-unified-7d-reset'])
-    ) {
-      writeHeaderWindow(acc, '7d', {
-        utilization: u7,
-        reset: h['anthropic-ratelimit-unified-7d-reset'],
-        status: h['anthropic-ratelimit-unified-7d-status'] || (u7 != null ? statusFromUtil(u7) : null),
-      })
-      sampled = true
-    }
-    const uOi = num(h['anthropic-ratelimit-unified-7d_oi-utilization'])
-    if (writeExtra && (uOi != null || h['anthropic-ratelimit-unified-7d_oi-status'])) {
-      acc.unified['7d_oi'] = {
-        utilization: uOi ?? acc.unified['7d_oi']?.utilization ?? null,
-        reset: h['anthropic-ratelimit-unified-7d_oi-reset'] || acc.unified['7d_oi']?.reset || null,
-        status: h['anthropic-ratelimit-unified-7d_oi-status'] || statusFromUtil(uOi ?? 0),
-      }
-      sampled = true
-    }
-    if (
-      writeExtra &&
-      /seven_day_overage_included|7d_oi/i.test(String(h['anthropic-ratelimit-unified-representative-claim'] || ''))
-    ) {
-      acc.unified['7d_oi'] = {
-        ...(acc.unified['7d_oi'] || {}),
-        claim: h['anthropic-ratelimit-unified-representative-claim'],
-      }
-    }
-    if (writeExtra && h['anthropic-ratelimit-unified-representative-claim']) {
-      acc.unified.representative_claim = h['anthropic-ratelimit-unified-representative-claim']
-    }
-    if (writeExtra && h['anthropic-ratelimit-unified-overage-status']) {
-      acc.unified.overage_status = h['anthropic-ratelimit-unified-overage-status']
-    }
-    acc.unified.updated_at = new Date().toISOString()
-    if (sampled) acc.unified.headers.sampled_at = new Date().toISOString()
-
-    const usage = normalizeUsage(disjointOpenaiUsage(usageBody || {}) || {})
-    if (
-      countRequest &&
-      (usage.input_tokens != null ||
-        usage.output_tokens != null ||
-        usage.cache_read_tokens != null ||
-        usage.cache_creation_tokens != null)
-    ) {
-      acc.tokens_in += Number(usage.input_tokens) || 0
-      acc.tokens_out += Number(usage.output_tokens) || 0
-      acc.cache_read_tokens = (acc.cache_read_tokens || 0) + (Number(usage.cache_read_tokens) || 0)
-      acc.cache_creation_tokens = (acc.cache_creation_tokens || 0) + (Number(usage.cache_creation_tokens) || 0)
-    }
-    if (countRequest) acc.requests += 1
-
-    if (exhausted) applyHeaderExhausted(acc, h)
-
-    if (countRequest) {
-      const view = headerWindowOrEmpty(acc.unified, '5h')
-      const view7 = headerWindowOrEmpty(acc.unified, '7d')
-      this.repo.addAllocation(accountId, {
-        at: new Date().toISOString(),
-        source: 'headers',
-        util_5h: view.utilization ?? officialWindow(acc.unified, '5h').utilization,
-        util_7d: view7.utilization ?? officialWindow(acc.unified, '7d').utilization,
-        status_5h: view.status || null,
-        status_7d: view7.status || null,
-        claim: acc.unified.representative_claim,
-        tokens_in: usageBody?.input_tokens ?? null,
-        tokens_out: usageBody?.output_tokens ?? null,
-      })
-    }
-
-    const saved = this.repo.save(acc)
-    this._writeSessionWindow(saved)
-    if (sampled) {
-      const observed5 = headerWindowOrEmpty(saved.unified, '5h')
-      const observed7 = headerWindowOrEmpty(saved.unified, '7d')
-      this._observeUtil(accountId, {
-        u5: observed5.utilization,
-        u7: observed7.utilization,
-        source: 'headers',
-      })
-    }
-    return saved
-  }
-
   recordLastProbe(accountId, probe = {}) {
     if (!accountId) return null
     const acc = this.ensure({ account_id: accountId })
@@ -292,217 +160,6 @@ export class AccountQuota {
       status: probe.status || null,
     }
     acc.unified.last_probe = acc.last_probe
-    return this.repo.save(acc)
-  }
-
-  /**
-   * CRS oauth/usage snapshot from the VM UID probe.
-   * Fable weekly limit is stored separately and does not unschedulable the account.
-   */
-  ingestOAuthUsage(accountId, probe = {}) {
-    const acc = this.ensure({ account_id: accountId })
-    const nowIso = probe.probed_at || new Date().toISOString()
-    if (isOfficialUsageRateLimited(probe)) {
-      const retryMs = Number(probe.retry_after_ms)
-      const backoff =
-        Number.isFinite(retryMs) && retryMs > 0 ? Math.min(Math.max(retryMs, 60_000), 30 * 60_000) : 15 * 60_000
-      acc.unified = acc.unified || {}
-      acc.unified.usage_rate_limited_until = new Date(Date.now() + backoff).toISOString()
-      acc.unified.usage_probe_attempted_at = nowIso
-      const prev = acc.last_probe || acc.unified.last_probe || {}
-      acc.last_probe = {
-        ...prev,
-        at: prev.ok === true ? prev.at || prev.probed_at || nowIso : prev.at || nowIso,
-        ok: prev.ok === true,
-        source: prev.source || probe.source || 'official-cc-usage',
-        error: prev.ok === true ? null : prev.error || null,
-        rate_limited: true,
-        attempted_at: nowIso,
-      }
-      acc.unified.last_probe = acc.last_probe
-      return this.repo.save(acc)
-    }
-    if (acc.unified) delete acc.unified.usage_rate_limited_until
-    const official = probe.interpretations?.official || {}
-    const w5 = official.five_hour || probe.five_hour || {}
-    const w7 = official.seven_day || probe.seven_day || {}
-    writeOfficialWindow(acc, '5h', w5)
-    writeOfficialWindow(acc, '7d', w7)
-    if (probe.seven_day_sonnet) {
-      acc.unified.seven_day_sonnet = {
-        utilization: probe.seven_day_sonnet.utilization ?? null,
-        reset: probe.seven_day_sonnet.resets_at || null,
-        status: probe.seven_day_sonnet.status || null,
-      }
-    }
-    if (probe.extra_usage) acc.unified.overage_status = probe.extra_usage.status || acc.unified.overage_status
-    acc.unified.extra_usage = probe.extra_usage || acc.unified.extra_usage || null
-    const fableTransport = isFableTransportFailure(probe)
-    if (probe.fable) acc.unified.fable_probe_attempted_at = nowIso
-    const oi = probe.seven_day_oi || probe.seven_day_overage_included || probe.fable?.seven_day_oi
-    const oiUtil =
-      oi?.utilization != null
-        ? Number(oi.utilization)
-        : probe.fable?.utilization != null
-          ? Number(probe.fable.utilization)
-          : null
-    const oiNorm = oiUtil != null && Number.isFinite(oiUtil) ? (oiUtil > 1.5 ? oiUtil / 100 : oiUtil) : null
-    const oiRejected =
-      ['rejected', 'rate_limited'].includes(String(oi?.status || '').toLowerCase()) || (oiNorm != null && oiNorm >= 1)
-    if (oiNorm != null || oi?.status || oi?.resets_at || oi?.reset || oiRejected) {
-      acc.unified['7d_oi'] = {
-        utilization: oiNorm ?? (oiRejected ? 1 : (acc.unified['7d_oi']?.utilization ?? null)),
-        reset: oi?.resets_at || oi?.reset || probe.fable?.reset_at || acc.unified['7d_oi']?.reset || null,
-        status: oiRejected
-          ? 'rejected'
-          : oi?.status || (oiNorm != null ? statusFromUtil(oiNorm) : acc.unified['7d_oi']?.status || null),
-      }
-    }
-    const usageOk = probe.ok === true || (probe.usage_status > 0 && probe.usage_status < 400)
-    const completeOfficialUsage = usageOk && probe.limits_present === true
-    const leftoverFable = acc.unified.fable || {}
-    const hasFableUsage =
-      probe.usage_has_fable === true ||
-      (!isInventedFableWindow(probe.fable || leftoverFable, {
-        utilization_7d_oi: oiNorm,
-        reset_7d_oi: oi?.resets_at || oi?.reset,
-        status_7d_oi: oi?.status,
-        '7d_oi': oi,
-      }) &&
-        (oiNorm != null || oi?.resets_at || oi?.reset || oi?.status))
-    if (completeOfficialUsage && (probe.usage_has_fable === true || hasFableUsage)) acc.unified.usage_has_fable = true
-    else if (completeOfficialUsage && probe.usage_has_fable === false) {
-      acc.unified.usage_has_fable = false
-      delete acc.unified['7d_oi']
-      if (acc.unified.headers) delete acc.unified.headers['7d_oi']
-      delete acc.unified.fable
-    }
-    if (completeOfficialUsage) {
-      if (probe.usage_has_fable === true || hasFableUsage) acc.unified.account_tier = 'max'
-      else if (probe.usage_has_fable === false) acc.unified.account_tier = 'pro'
-      if (acc.unified.account_tier === 'pro' || acc.unified.account_tier === 'max')
-        acc.unified.account_tier_source = 'usage'
-    }
-    if (probe.fable && !fableTransport) {
-      const planDenied = completeOfficialUsage && !hasFableUsage && isFablePlanDenied(probe.fable)
-      acc.unified.fable = {
-        limited: oiRejected,
-        banned: !!probe.fable.banned && !usageOk && (probe.usage_status === 401 || probe.usage_status === 403),
-        plan_denied: planDenied,
-        ok: completeOfficialUsage && hasFableUsage,
-        status: probe.fable.status || 0,
-        reset: probe.fable.reset_at || acc.unified['7d_oi']?.reset || null,
-        utilization: oiNorm ?? probe.fable.utilization ?? acc.unified['7d_oi']?.utilization ?? null,
-        model: probe.fable.model || 'claude-fable-5',
-        error: usageOk && Number(probe.fable.status) === 401 ? null : probe.fable.error || null,
-        probed_at: probe.probed_at || new Date().toISOString(),
-      }
-      // Only a complete official /usage classifies the plan; Fable hop only fills metadata.
-      if (completeOfficialUsage && hasFableUsage) {
-        acc.unified.account_tier = 'max'
-        acc.unified.account_tier_source = 'usage'
-      }
-    } else if (usageOk) {
-      const leftover = leftoverFable
-      if (completeOfficialUsage && hasFableUsage) {
-        acc.unified.account_tier = 'max'
-        acc.unified.account_tier_source = 'usage'
-        if (leftover.plan_denied || leftover.ok === false) {
-          acc.unified.fable = {
-            ...leftover,
-            plan_denied: false,
-            ok: true,
-            error: null,
-            probed_at: probe.probed_at || leftover.probed_at || new Date().toISOString(),
-          }
-        }
-      }
-    }
-    acc.unified.source = 'vm-oauth-usage'
-    acc.unified.updated_at = new Date().toISOString()
-    acc.last_probe = {
-      at: probe.probed_at || new Date().toISOString(),
-      ok: !!probe.ok,
-      source: probe.source || 'vm-oauth-usage',
-      error:
-        usageErrorText({ error: probe.error || probe.usage_error || (usageOk ? null : probe.fable?.error) }) || null,
-      transport: fableTransport,
-    }
-    acc.unified.last_probe = acc.last_probe
-    if (usageOk) {
-      syncActiveToPassive(acc, nowIso)
-      healOfficialOverwriteExtra(acc, accountId, this.repo)
-      clearHeaderExhaustIfOfficialOpen(acc)
-    }
-    const saved = this.repo.save(acc)
-    this._writeSessionWindow(saved)
-    if (usageOk) {
-      const observed5 = headerWindowOrEmpty(saved.unified, '5h')
-      const observed7 = headerWindowOrEmpty(saved.unified, '7d')
-      this._observeUtil(accountId, {
-        u5: observed5.utilization,
-        u7: observed7.utilization,
-        source: 'official',
-      })
-    }
-    if (usageOk && this.headerUnderSafety(saved)) {
-      this.clearQuotaExhaustedCooldown(accountId)
-    }
-    return saved
-  }
-
-  /**
-   * Official Claude Code stream-json `rate_limit_event`.
-   * Live CLI includes `unifiedWindows.*.utilization`; keep status + reset too.
-   */
-  ingestCliRateLimit(accountId, rateLimitInfo, usageBody = null, { countRequest = null } = {}) {
-    const acc = this.ensure({ account_id: accountId })
-    const infos = Array.isArray(rateLimitInfo) ? rateLimitInfo : rateLimitInfo ? [rateLimitInfo] : []
-    for (const info of infos) {
-      if (!info || typeof info !== 'object') continue
-      const typ = String(info.rateLimitType || info.rate_limit_type || '')
-      const window = typ === 'seven_day' || typ === '7d' ? '7d' : typ === 'five_hour' || typ === '5h' ? '5h' : null
-      const windows = info.unifiedWindows || info.unified_windows || {}
-      if (window) {
-        const slot = window === '7d' ? windows.seven_day || windows['7d'] : windows.five_hour || windows['5h']
-        const utilization = officialUtilToExtra(slot?.utilization)
-        writeHeaderWindow(acc, window, {
-          status: info.status || (utilization != null ? statusFromUtil(utilization) : null),
-          reset: info.resetsAt != null || info.resets_at != null ? epochToIso(info.resetsAt ?? info.resets_at) : null,
-          utilization,
-        })
-        acc.unified.headers[window].rate_limit_type = typ || null
-        if (['rejected', 'rate_limited'].includes(String(info.status || '').toLowerCase())) {
-          acc.unified.headers.exhausted_at = new Date().toISOString()
-        }
-      }
-      if (info.overageStatus || info.overage_status) {
-        acc.unified.overage_status = info.overageStatus || info.overage_status
-      }
-      acc.last_cli_rate_limit = { ...info, at: new Date().toISOString() }
-    }
-    acc.unified.updated_at = new Date().toISOString()
-    acc.unified.source = 'claude_cli_rate_limit_event'
-
-    const shouldCount = countRequest == null ? usageBody?.input_tokens != null : !!countRequest
-    if (usageBody?.input_tokens != null) {
-      acc.tokens_in += Number(usageBody.input_tokens) || 0
-      acc.tokens_out += Number(usageBody.output_tokens) || 0
-    }
-    if (shouldCount) acc.requests += 1
-
-    this.repo.addAllocation(accountId, {
-      at: new Date().toISOString(),
-      source: 'claude_cli',
-      util_5h: officialWindow(acc.unified, '5h').utilization,
-      util_7d: officialWindow(acc.unified, '7d').utilization,
-      status_5h: headerWindow(acc.unified, '5h').status || officialWindow(acc.unified, '5h').status,
-      status_7d: headerWindow(acc.unified, '7d').status || officialWindow(acc.unified, '7d').status,
-      claim: acc.unified.representative_claim,
-      tokens_in: usageBody?.input_tokens ?? null,
-      tokens_out: usageBody?.output_tokens ?? null,
-    })
-
     return this.repo.save(acc)
   }
 
@@ -728,48 +385,6 @@ export class AccountQuota {
     this.inflight.set(accountId, inflight + 1)
     this._rpmTouch(accountId)
     return { ok: true }
-  }
-
-  /** sub2api 7d_oi: Fable-only window. Does not unschedulable the account. */
-  fableWindowLimited(accountId, now = Date.now()) {
-    const oi = this.repo.get(accountId)?.unified?.['7d_oi']
-    if (!oi) return false
-    const status = String(oi.status || '').toLowerCase()
-    if (status !== 'rejected' && status !== 'rate_limited') return false
-    const resetMs = parseResetMs(oi.reset)
-    if (Number.isFinite(resetMs) && resetMs <= now) return false
-    return true
-  }
-
-  fableWindowResetAt(accountId) {
-    const reset = this.repo.get(accountId)?.unified?.['7d_oi']?.reset
-    if (!reset) return null
-    const ms = parseResetMs(reset)
-    return Number.isFinite(ms) ? ms : null
-  }
-
-  /** Experimental 50/50 weekly split. Off unless quota.weekly_split.enabled (or the VM override). */
-  weeklySplitOf(accountId) {
-    const acc = this.repo.get(accountId)
-    const cfg = weeklySplitConfig(this.quotaConfigFor(acc))
-    const u = acc?.unified || {}
-    return computeWeeklySplit({
-      enabled: cfg.enabled,
-      fable_share: cfg.fable_share,
-      utilization_7d: headerWindowOrEmpty(u, '7d').utilization ?? officialWindow(u, '7d').utilization,
-      utilization_7d_oi: u['7d_oi']?.utilization ?? u.fable?.utilization,
-      status_7d_oi: u['7d_oi']?.status,
-      reset_7d_oi: u['7d_oi']?.reset,
-    })
-  }
-
-  weeklySplitResetAt(accountId, kind = 'regular') {
-    const acc = this.repo.get(accountId)
-    const key = kind === 'fable' ? '7d_oi' : '7d'
-    const reset = acc?.unified?.[key]?.reset
-    if (!reset) return null
-    const ms = parseResetMs(reset)
-    return Number.isFinite(ms) ? ms : null
   }
 
   acquire(accountId) {
@@ -1093,7 +708,7 @@ export class AccountQuota {
 
   /**
    * A successful OAuth refresh proves the grant is live.
-   * Drop leftover Fable / last_probe revoke strings so the panel resyncs.
+   * Drop leftover last_probe revoke strings so the panel resyncs.
    */
   clearGrantRevokeLeftover(accountId) {
     if (!accountId) return null
@@ -1102,20 +717,10 @@ export class AccountQuota {
     const revoke = /access token has been revoked|token has been revoked|oauth_revoked/i
     const u = acc.unified || {}
     const lp = u.last_probe || acc.last_probe || null
-    const fb = u.fable || null
     let changed = false
     if (lp && revoke.test(String(lp.error || lp.message || ''))) {
       acc.last_probe = { ...lp, ok: true, error: null }
       u.last_probe = acc.last_probe
-      changed = true
-    }
-    if (fb && (fb.banned || revoke.test(String(fb.error || '')))) {
-      u.fable = {
-        ...fb,
-        banned: false,
-        plan_denied: revoke.test(String(fb.error || '')) ? false : !!fb.plan_denied,
-        error: revoke.test(String(fb.error || '')) ? null : fb.error || null,
-      }
       changed = true
     }
     if (!changed) return acc
@@ -1139,7 +744,7 @@ export class AccountQuota {
   }
 
   markModelUnsupported(accountId, model, durationMs = 60 * 60_000) {
-    const key = resolvePolicyModelId(model) || String(model || '').trim()
+    const key = String(model || '').trim()
     if (!accountId || !key) return null
     const acc = this.repo.get(accountId)
     if (!acc) return null
@@ -1153,7 +758,7 @@ export class AccountQuota {
   }
 
   clearModelUnsupported(accountId, model) {
-    const key = resolvePolicyModelId(model) || String(model || '').trim()
+    const key = String(model || '').trim()
     if (!accountId || !key) return null
     const acc = this.repo.get(accountId)
     if (!acc?.unified?.model_denied_until?.[key]) return acc
@@ -1280,12 +885,6 @@ function asUtilRatio(value) {
   const n = Number(value)
   if (!Number.isFinite(n) || n < 0) return 0
   return n > 1.5 ? n / 100 : n
-}
-
-function isUnifiedRejected(h = {}) {
-  const s5 = String(h['anthropic-ratelimit-unified-5h-status'] || '').toLowerCase()
-  const s7 = String(h['anthropic-ratelimit-unified-7d-status'] || '').toLowerCase()
-  return s5 === 'rejected' || s5 === 'rate_limited' || s7 === 'rejected' || s7 === 'rate_limited'
 }
 
 function writeHeaderWindow(acc, key, incoming = {}) {
@@ -1423,29 +1022,6 @@ function healOfficialOverwriteExtra(acc, accountId, repo) {
   return true
 }
 
-function applyHeaderExhausted(acc, h = {}) {
-  const s5 = String(h['anthropic-ratelimit-unified-5h-status'] || '').toLowerCase()
-  const s7 = String(h['anthropic-ratelimit-unified-7d-status'] || '').toLowerCase()
-  const hit5 = s5 === 'rejected' || s5 === 'rate_limited'
-  const hit7 = s7 === 'rejected' || s7 === 'rate_limited'
-  if (hit7) {
-    writeHeaderWindow(acc, '7d', {
-      utilization: num(h['anthropic-ratelimit-unified-7d-utilization']),
-      reset: h['anthropic-ratelimit-unified-7d-reset'],
-      status: 'rejected',
-    })
-  }
-  if (hit5 || !hit7) {
-    writeHeaderWindow(acc, '5h', {
-      utilization: num(h['anthropic-ratelimit-unified-5h-utilization']),
-      reset: h['anthropic-ratelimit-unified-5h-reset'],
-      status: 'rejected',
-    })
-  }
-  acc.unified.headers.exhausted_at = new Date().toISOString()
-}
-
-/** A reject without a fresh reset must not inherit last window's elapsed reset (wiped to 0 at once). */
 function dropElapsedReset(acc, key, incomingReset) {
   if (incomingReset) return
   const cur = acc.unified.headers?.[key]
@@ -1545,17 +1121,4 @@ function epochToIso(v) {
   if (!Number.isFinite(n)) return String(v)
   const ms = n < 1e12 ? n * 1000 : n
   return new Date(ms).toISOString()
-}
-
-export function isFableTransportFailure(probe = {}) {
-  const fable = probe.fable || {}
-  if (fable.transport) return true
-  if (probe.transportError || probe.transport) return true
-  const status = Number(fable.status || 0)
-  const err = String(fable.error || probe.error || probe.usage_error || '')
-  if (status === 0 && /SOCKS|transport|worker_error|upstream_transport|refusing SOCKS|socket/i.test(err)) return true
-  return (
-    (status === 502 || status === 0) &&
-    /SOCKS|greeting|reset by peer|transport|worker_error|upstream_transport|refusing SOCKS/i.test(err)
-  )
 }

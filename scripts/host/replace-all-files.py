@@ -24,9 +24,9 @@ def target_path(root,name):
     if not isinstance(name,str):raise RuntimeError('Invalid release path')
     path=PurePosixPath(name)
     if (str(path)!=name or path.is_absolute() or '..' in path.parts or '\\' in name or
-        not (name.startswith(('src/lib/','scripts/','web/dist/','bin/official-codex/','share/claude-original/','share/bps-local/')) or
+        not (name.startswith(('src/lib/','scripts/','web/dist/','bin/official-codex/','share/bps-local/')) or
              name in {'VERSION','CHANGELOG.md','LICENSE','web/LICENSE','src/server.mjs','deploy/browser-seccomp.json','deploy/browser-fonts.conf',
-                      'deploy/codex-browser.Dockerfile','deploy/codex-browser-refresh.Dockerfile','deploy/claude-browser.Dockerfile','update-claude.command','update-bps.command','repair-bps.command',
+                      'deploy/codex-browser.Dockerfile','deploy/codex-browser-refresh.Dockerfile','update-bps.command','repair-bps.command',
                       'deploy/browser-policies/network.json','deploy/browser-policies/firefox.json',
                       '.runtime/browser-images.json','.runtime/native-client-release.json'})):
         raise RuntimeError('Invalid release path: '+name)

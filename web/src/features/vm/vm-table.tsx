@@ -4,7 +4,7 @@ import { credTypeLabel, credTypeOf } from '@/lib/cred-type'
 import { usedPctOf } from '@/lib/format'
 import { vmHasQuotaWindow } from '@/lib/pool-quota'
 import { isCodexVm, platformLabel } from '@/lib/vm-kind'
-import { claudeTier, fleetGroup, vmCredDead, vmFailedAt } from '@/lib/vm-status'
+import { accountPlan, fleetGroup, vmCredDead, vmFailedAt } from '@/lib/vm-status'
 import { vmCacheHitPct, vmTotalCost, vmWindowCosts } from '@/lib/vm-usage'
 import { Button } from '@/components/ui/button'
 import { PlatformChip } from '@/components/platform-chip'
@@ -92,13 +92,12 @@ export function sortVms(vms: Vm[], key: VmSortKey, dir: 'asc' | 'desc', accounts
 /**
  * 按状态分区筛选 + 全文搜索。
  * 等级与凭证类型仍参与全文搜索（可以直接搜 "Max" / "OAuth"）。
- * `kind` 切 Claude / GPT 凭证面，默认全部。
  */
-export type VmKindFilter = 'all' | 'claude' | 'gpt'
+export type VmKindFilter = 'all' | 'gpt'
 
 export function matchesKind(vm: Vm, kind: VmKindFilter): boolean {
   if (kind === 'all') return true
-  return isCodexVm(vm) ? kind === 'gpt' : kind === 'claude'
+  return isCodexVm(vm) && kind === 'gpt'
 }
 
 export function KindFilterChips({
@@ -110,11 +109,9 @@ export function KindFilterChips({
   kind: VmKindFilter
   onChange: (kind: VmKindFilter) => void
 }) {
-  let claude = 0
   let openai = 0
   for (const vm of vms) {
     if (isCodexVm(vm)) openai += 1
-    else claude += 1
   }
   const chips = [['gpt', 'codex', openai, '筛选 OpenAI']] as const
   return (
@@ -152,7 +149,7 @@ export function filterVms(vms: Vm[], q: string, filter: VmZoneFilter, kind: VmKi
       vm.zone,
       vm.kernel,
       vm.proxy_id,
-      claudeTier(vm).label,
+      accountPlan(vm).label,
       platformLabel(vm),
       credTypeLabel(credTypeOf(vm)),
     ]

@@ -47,29 +47,30 @@ export class VmsRepo {
   upsertFromVmJson(vm, { mtimeMs = null } = {}) {
     if (!vm?.id) return null
     const now = new Date().toISOString()
-    const c = vm.claude || {}
-    const safeClaude = stripCredentialSecrets({
+    const c = vm.codex || {}
+    const safeCredential = stripCredentialSecrets({
       ...c,
       has_access: hasAccessPresence(c),
       has_refresh: hasRefreshPresence(c),
     })
-    const safeVm = { ...vm, claude: safeClaude }
+    const safeVm = { ...stripCredentialSecrets(vm), codex: safeCredential }
+    delete safeVm.claude
     const enc = encryptionEnabled()
     this._upsert.run(
       vm.id,
       vm.name ?? null,
       vm.status ?? null,
       vm.schedulable === false ? 0 : 1,
-      safeClaude.email ?? null,
-      safeClaude.account_uuid ?? null,
-      safeClaude.org_uuid ?? null,
+      safeCredential.email ?? null,
+      safeCredential.account_uuid ?? null,
+      safeCredential.org_uuid ?? null,
       null,
       null,
       null,
       c.expires_at != null ? String(c.expires_at) : null,
-      safeClaude.source ?? null,
+      safeCredential.source ?? null,
       vm.proxy?.id ?? null,
-      vm.claude_code_version ?? null,
+      null,
       vm.timezone ?? null,
       vm.locale ?? null,
       normalizeOwnerId(vm.owner_user_id),
@@ -142,7 +143,6 @@ export class VmsRepo {
       oauth_expires_at: row.oauth_expires_at,
       oauth_source: row.oauth_source,
       proxy_id: row.proxy_id,
-      claude_code_version: row.claude_code_version,
       timezone: row.timezone,
       locale: row.locale,
       encrypted: !!row.encrypted,

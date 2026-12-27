@@ -8,8 +8,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { validTimezone } from '../core/timezone.mjs'
 import { normalizeAuthScheme } from '../oauth/auth-scheme.mjs'
-import { persistOauthToVm, readWorkerCredentialFile, writeWorkerCredentialFile } from '../oauth/oauth-credentials.mjs'
-import { oauthToSub2apiExport, sub2apiAccountToOauth } from '../oauth/sub2api-account.mjs'
 import { parseScheduleLevelInput } from '../pool/credential-weight.mjs'
 import { parseAllowedModelsPatch } from '../pool/slot-model-gate.mjs'
 import { activeHoursOf, parseActiveHoursInput } from '../pool/active-hours.mjs'
@@ -40,7 +38,6 @@ import {
   SESSION_SLOT_MAX,
   SESSION_SLOT_MIN,
   normalizeKernelDataplane,
-  normalizeSlotPersonaPreset,
   parseKernelDataplanePatch,
 } from './slot-engine.mjs'
 export const VM_PACKAGE_TYPE = 'vm2api-vm-package'
@@ -77,14 +74,6 @@ function engineOf(value) {
   if (raw === 'rust' || raw === 'kernel' || raw === 'kin-kernel') return 'rust'
   if (raw === 'go' || raw === 'worker' || raw === 'go-worker') return 'go'
   return null
-}
-
-function personaOf(value) {
-  if (value == null || value === '') return ''
-  const raw = String(value).trim().toLowerCase()
-  if (raw === 'inherit' || raw === 'global' || raw === 'default') return ''
-  const parsed = normalizeSlotPersonaPreset(value, { inherit: false })
-  return parsed || null
 }
 
 function policyFromVm(vm, codex) {
@@ -154,7 +143,6 @@ export function buildVmPackage({
   vm,
   proxy = null,
   proxyLabel = null,
-  claudeCred = null,
   codexAccounts = [],
   now = new Date(),
 } = {}) {
@@ -175,10 +163,8 @@ export function buildVmPackage({
       locale: vm.locale || STANDARD_LOCALE,
       region: vm.region || null,
       note: vm.note || '',
-      persona_preset: personaOf(vm.persona_preset) || '',
       inference_engine: engineOf(vm.inference_engine) || '',
       dataplane: normalizeKernelDataplane(vm.dataplane, { inherit: true }) || '',
-      auth_scheme: codex ? '' : normalizeAuthScheme(vm.claude?.auth_scheme || vm.auth_scheme),
       proxy_cli_enabled: hasBoundExit(proxy || vm.proxy),
       schedulable: operatorSchedulable(vm),
       schedule_manual: vm.schedule_manual === true,
@@ -191,11 +177,6 @@ export function buildVmPackage({
   if (codex) {
     const accounts = (Array.isArray(codexAccounts) ? codexAccounts : []).map(codexAccount).filter(Boolean)
     if (accounts.length) doc.credential = { platform: 'openai', accounts }
-  } else if (claudeCred && (claudeCred.access_token || claudeCred.refresh_token || claudeCred.api_key)) {
-    doc.credential = {
-      platform: 'anthropic',
-      export: oauthToSub2apiExport(vm, claudeCred, { now }),
-    }
   }
   return doc
 }
@@ -253,7 +234,7 @@ function parsePolicy(raw, codex) {
     value.quota = parsed.value
   }
   if (has(raw, 'allowed_models')) {
-    const parsed = parseAllowedModelsPatch(raw.allowed_models, { platform: codex ? 'openai' : 'anthropic' })
+    const parsed = parseAllowedModelsPatch(raw.allowed_models, { platform: 'openai' })
     if (!parsed.ok) return fail('invalid_package', parsed.error || '允许模型无效')
     value.allowed_models = parsed.value
   }
@@ -297,25 +278,14 @@ function parseCredential(raw, codex) {
   if (raw == null) return { ok: true, value: null }
   if (typeof raw !== 'object' || Array.isArray(raw)) return fail('invalid_package', 'credential 必须是对象或 null')
   const platform = cleanText(raw.platform, 16).toLowerCase()
-  if (codex || platform === 'openai') {
-    if (!codex) return fail('credential_kind_mismatch', 'Claude 槽的包不能带 Codex 凭证')
+  if (!codex || (platform && platform !== 'openai'))
+    return fail('credential_kind_mismatch', '仅支持 Codex 凭证')
+  {
     const rows = Array.isArray(raw.accounts) ? raw.accounts : []
     const accounts = rows.map(codexAccount).filter(Boolean)
     if (!accounts.length) return fail('credential_required', 'Codex 包需要 access_token 或 refresh_token')
     return { ok: true, value: { platform: 'openai', accounts } }
   }
-  if (codex) return fail('credential_kind_mismatch', 'Codex 槽的包不能带 Claude 凭证')
-  const exportDoc = raw.export && typeof raw.export === 'object' ? raw.export : raw
-  let oauth
-  try {
-    oauth = sub2apiAccountToOauth(exportDoc)
-  } catch {
-    oauth = null
-  }
-  if (!oauth?.access_token && !oauth?.refresh_token && !oauth?.api_key) {
-    return fail('credential_required', 'Claude 包需要 access_token、refresh_token 或 api_key')
-  }
-  return { ok: true, value: { platform: 'anthropic', export: exportDoc, oauth } }
 }
 
 export function parseVmPackage(doc) {
@@ -345,8 +315,6 @@ export function parseVmPackage(doc) {
   }
   const engine = engineOf(vm.inference_engine)
   if (engine == null) return fail('invalid_package', 'inference_engine 无效')
-  const persona = personaOf(vm.persona_preset)
-  if (persona == null) return fail('invalid_package', 'persona_preset 无效')
   const dataplane = parseKernelDataplanePatch(vm.dataplane)
   if (!dataplane.ok) return fail('invalid_package', dataplane.error || 'dataplane 无效')
   const policy = parsePolicy(vm.policy, codex)
@@ -364,15 +332,14 @@ export function parseVmPackage(doc) {
       codex,
       vm: {
         name: cleanText(vm.name, 80),
-        platform: codex ? 'openai' : 'anthropic',
-        family: codex ? 'codex' : 'claude',
+        platform: 'openai',
+        family: 'codex',
         kernel: OS_CATALOG[vm.kernel] ? vm.kernel : DEFAULT_KERNEL,
         timezone,
         timezone_source: source || (timezone ? 'manual' : 'auto'),
         locale: cleanText(vm.locale, 64) || STANDARD_LOCALE,
         region: cleanText(vm.region, 64) || null,
         note: cleanText(vm.note, 240),
-        persona_preset: persona,
         inference_engine: engine,
         dataplane: dataplane.value,
         auth_scheme: auth,
@@ -449,16 +416,10 @@ function applyTraits(vm, spec) {
     vm.region = traits.region
   }
   vm.note = traits.note
-  if (traits.persona_preset) vm.persona_preset = traits.persona_preset
-  else delete vm.persona_preset
   if (traits.inference_engine) vm.inference_engine = traits.inference_engine
   else delete vm.inference_engine
   if (traits.dataplane) vm.dataplane = traits.dataplane
   else delete vm.dataplane
-  if (!spec.codex) {
-    vm.claude = vm.claude && typeof vm.claude === 'object' ? vm.claude : {}
-    if (traits.auth_scheme) vm.claude.auth_scheme = traits.auth_scheme
-  }
   // proxy_cli_enabled follows bindVmProxy, not the package trait.
   applyPolicy(vm, traits.policy, spec.codex)
   if (traits.seed_policy) vm.seed_policy = traits.seed_policy
@@ -491,7 +452,7 @@ function applySchedule(vm, spec, hasCredential) {
 function credentialPresent(spec, vm) {
   if (spec.credential) return true
   if (spec.codex) return !!(vm.codex?.has_access || vm.codex?.has_refresh)
-  return !!(vm.claude?.has_access || vm.claude?.has_refresh || vm.claude?.has_api_key)
+  return false
 }
 
 function writeCredential(projectRoot, id, spec) {
@@ -501,12 +462,7 @@ function writeCredential(projectRoot, id, spec) {
     importNativeCodexCredential(projectRoot, getVm(projectRoot, id), saved[0])
     return { ok: true, account: saved[0] }
   }
-  const home = path.join(projectRoot, 'vms', id, 'cli-home')
-  const oauth = spec.credential.oauth
-  const file = writeWorkerCredentialFile(home, oauth)
-  if (!file) return fail('credential_required', 'Claude 包需要 access_token、refresh_token 或 api_key')
-  persistOauthToVm(path.join(projectRoot, 'vms', `${id}.json`), oauth, { acceptLiveGrant: true })
-  return { ok: true }
+  return fail('unsupported_platform', '仅支持 Codex 账号')
 }
 
 function mirrorCodex(vm, account) {
@@ -590,7 +546,6 @@ export function exportVmPackage(projectRoot, id, proxyPool, now = new Date()) {
       vm,
       proxy: proxy || vm.proxy,
       proxyLabel: label,
-      claudeCred: isCodexVm(vm) ? null : readWorkerCredentialFile(home),
       codexAccounts: isCodexVm(vm) ? readCodexAccounts(projectRoot, id) : [],
       now,
     }),

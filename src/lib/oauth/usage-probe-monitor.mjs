@@ -10,8 +10,8 @@
  * Those slots get one /usage hop, then back off.
  */
 import { createHash } from 'node:crypto'
-import { shouldProbeFable, usageProbeBackoffRemainingMs } from './crs-usage-probe.mjs'
-import { hasRefreshPresence } from './oauth-credentials.mjs'
+import { usageProbeBackoffRemainingMs } from './crs-usage-probe.mjs'
+import { isCodexVm } from '../vm/vm-kind.mjs'
 import { vmHasProxyPath } from './credential-refresh-monitor.mjs'
 import { hasLiveExtraSample, hasOfficialUsageSample, parseResetMs } from '../pool/quota-window.mjs'
 export const DEFAULT_USAGE_PROBE = Object.freeze({
@@ -59,8 +59,8 @@ export function normalizeUsageProbeConfig(raw = {}) {
 
 export function isUsageProbeTarget(vm) {
   if (!vm?.id) return false
-  if (!hasRefreshPresence(vm.claude) && !vm.has_refresh && !vm.has_token) return false
-  const grantErr = String(vm.claude?.refresh_error || vm.refresh_error || '')
+  if (!isCodexVm(vm) || (!vm.has_refresh && !vm.has_token)) return false
+  const grantErr = String(vm.refresh_error || '')
   if (/invalid_grant|refresh token not found/i.test(grantErr)) return false
   const status = String(vm.status || '').toLowerCase()
   if (HARD_DOWN.has(status)) return false
@@ -117,15 +117,6 @@ export function isUsageProbeDue(account = {}, opts = {}) {
   if (usageProbeBackoffRemainingMs(unified, now) > 0) {
     return { due: false, reason: 'usage_backoff' }
   }
-  if (
-    String(unified.account_tier || '').toLowerCase() === 'pro' &&
-    shouldProbeFable({ fable: unified.fable || {}, quota: unified, storedTier: 'pro', now })
-  ) {
-    const attemptedAt = Date.parse(unified.fable_probe_attempted_at || unified.fable?.probed_at || '')
-    if (!Number.isFinite(attemptedAt) || now - attemptedAt >= 60 * 60_000) {
-      return { due: true, reason: 'pro_tier_recheck' }
-    }
-  }
   const staleMs = Number(opts.staleMs)
   if (opts.active && Number.isFinite(staleMs) && staleMs > 0) {
     const sampledMs = latestUsageSampleMs(account)
@@ -141,8 +132,6 @@ export function isUsageProbeDue(account = {}, opts = {}) {
       account?.last_probe?.at ||
         unified.last_probe?.at ||
         unified.last_probe?.probed_at ||
-        unified.fable_probe_attempted_at ||
-        unified.fable?.probed_at ||
         '',
     )
     if (Number.isFinite(sampledAt) && now - sampledAt < STALE_USAGE_PROBE_GAP_MS) {
@@ -168,7 +157,7 @@ function resetProbeAt(account, vm, config, now) {
   const probe = account?.last_probe || unified.last_probe
   const probed = Date.parse(probe?.at || probe?.probed_at || '')
   if (probe?.ok === true && Number.isFinite(probed) && probed >= reset) return null
-  const id = String(account?.account_id || vm.claude?.account_uuid || vm.account_uuid || vm.id)
+  const id = String(account?.account_id || vm.account_uuid || vm.id)
   const hash = createHash('sha256')
     .update(JSON.stringify([id, reset]))
     .digest()

@@ -108,5 +108,4 @@ export function createBrowserSocksProxy(upstream) {
 if (process.argv[1] && import.meta.url === new URL('file://' + process.argv[1]).href) {
   const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
   createBrowserProxy(config.upstream).listen(18991, '127.0.0.1')
-  if (config.engine === 'claude') createBrowserSocksProxy(config.upstream).listen(18992, '127.0.0.1')
 }

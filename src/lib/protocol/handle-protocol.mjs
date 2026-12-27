@@ -44,10 +44,6 @@ export function createHandleProtocol(deps) {
   const stats = deps.stats
   const routingConfigPath = deps.routingConfigPath
   const getRouting = () => (typeof deps.getRoutingConfig === 'function' ? deps.getRoutingConfig() : deps.routingConfig)
-  const getHealthMonitor = () =>
-    typeof deps.getHealthMonitor === 'function' ? deps.getHealthMonitor() : deps.healthMonitor
-  const getFailoverRunner = () =>
-    typeof deps.getFailoverRunner === 'function' ? deps.getFailoverRunner() : deps.failoverRunner
 
   function acquireClientKey(req, res) {
     if (!req.apiKeyRecord) return { ok: true }

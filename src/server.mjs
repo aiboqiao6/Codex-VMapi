@@ -22,22 +22,13 @@ import {
   attachPanelAuth,
   getPanelAdmin,
 } from './lib/core/security.mjs'
-import { loadModelPolicy } from './lib/protocol/model-policy.mjs'
 import { gatewayModelCatalog } from './lib/protocol/models.mjs'
-import {
-  createCredentialRefreshMonitor,
-  normalizeCredentialRefreshConfig,
-} from './lib/oauth/credential-refresh-monitor.mjs'
 import { createKernelWatchdog, normalizeKernelWatchdogConfig } from './lib/transport/kernel-watchdog.mjs'
-import { ensureTelemetrySidecar } from './lib/vm/slot-process-status.mjs'
 import { installHttpClientErrorHandler } from './lib/transport/http-client-error.mjs'
 
 import { createSlotBridgeHealer, powerOnSlot, reviveDownSlots } from './lib/vm/slot-recovery.mjs'
 import { createUsageProbeMonitor, normalizeUsageProbeConfig } from './lib/oauth/usage-probe-monitor.mjs'
 import { createCatalogMonitor } from './lib/admin/catalog-monitor.mjs'
-import { normalizeOfficialCcConfig } from './lib/oauth/official-cc-bootstrap.mjs'
-import { invalidateLiveCredentialCache } from './lib/admin/panel-live-credentials.mjs'
-import { normalizeHealthProbeConfig, createHealthProbeMonitor, HEALTH_REAL_HEADER } from './lib/admin/health-probe.mjs'
 import { normalizeNotifyConfig, createNotifyMonitor, dispatchNotify } from './lib/admin/notify.mjs'
 import { runVmTestChat } from './lib/admin/vm-test-chat.mjs'
 import { VmTestScheduleRunner } from './lib/admin/vm-test-schedule.mjs'
@@ -66,7 +57,6 @@ import { ProxyPool } from './lib/vm/proxy-pool.mjs'
 import { ensureProxyEgress, proxyEgressReady } from './lib/vm/egress.mjs'
 import { syncIpv6ProxyEgress } from './lib/vm/proxy-policy-runtime.mjs'
 import { GATEWAY_CAPABILITIES } from './lib/vm/execution-context.mjs'
-import { isTelemetryPath, telemetryInterceptResponse } from './lib/identity/telemetry-rewrite.mjs'
 import { openDatabase, closeDatabase } from './lib/db/database.mjs'
 import { runLegacyImport } from './lib/db/legacy-import.mjs'
 import { initVmDbSync, stopVmWatch } from './lib/vm/vm-db-sync.mjs'
@@ -80,13 +70,6 @@ import { nodeEgressProxyUrl, startNodeEgressSocks } from './lib/cluster/node-egr
 import { vmLockBusy } from './lib/vm/vm-file.mjs'
 import { refreshSlotGuestBinDir } from './lib/vm/vm-runtime.mjs'
 
-import {
-  classifyCredentialRefresh,
-  markVmRefreshError,
-  mirrorWorkerCredentialsToVm,
-} from './lib/oauth/oauth-credentials.mjs'
-import { normalizeCredentialMode } from './lib/oauth/credential-mode.mjs'
-import { ensureWorkerCredential } from './lib/transport/go-worker-client.mjs'
 import { createRespond, parseRequestUrl } from './lib/http/respond.mjs'
 import { corsHeadersForRequest } from './lib/http/cors.mjs'
 import { isConsoleEntry, tryServeWebDist } from './lib/http/web-dist.mjs'
@@ -109,16 +92,16 @@ const FEATURES = [
   'account_usage',
 ]
 const LIMITATIONS = {
-  client_tools: 'kept in native Messages and executed by the caller',
-  images: 'all native Messages image blocks are forwarded by the Go slot worker',
-  multi_turn_native: 'full Messages history is preserved for every account attempt',
+  client_tools: 'kept in OpenAI requests and executed by the caller',
+  images: 'supported by Codex Responses',
+  multi_turn_native: 'input history is preserved for every account attempt',
   session_affinity: 'sticky commits only after a terminally verified response',
   kernel: 'one Docker container and one long-lived Go worker per slot; not a KVM guest',
   workspace: 'client owned',
   forward: 'Rust kernel uses slot egress (SOCKS5 or local) with no Go hop',
   oauth: 'the Go slot worker Refresher.Ensure is the sole refresh manager and uses the same slot SOCKS5',
   realtime_stream:
-    'account failover stops after the first downstream business event; verified mode buffers to message_stop',
+    'account failover stops after the first downstream business event; the final event confirms completion',
 }
 
 const cfg = loadConfig()
@@ -149,11 +132,6 @@ fs.mkdirSync(cfg.paths.captures, { recursive: true })
 // --- Persistent store (SQLite, sub2api-inspired) ---
 const dataDir = cfg.paths.data || path.join(cfg.paths.root, 'data')
 openDatabase({ dataDir })
-try {
-  loadModelPolicy()
-} catch (e) {
-  console.warn('[model-policy] boot load failed', e?.message || e)
-}
 // one-time migration of legacy JSON files (data/*.json + request-logs) into the DB
 const legacyImport = runLegacyImport({ dataDir, projectRoot: cfg.paths.project })
 if (legacyImport?.imported) {
@@ -174,8 +152,6 @@ if (vmSync.reclaimed_vm_ids.length) {
 // --- P3 sticky + quota ---
 
 const routingConfigPath = routingConfigFile(cfg.paths.project)
-let healthMonitor = null
-let credentialRefreshMonitor = null
 let kernelWatchdog = null
 let cliNodeGuard = null
 let usageProbeMonitor = null
@@ -191,7 +167,6 @@ let proxyPool
 let runtimeRepo
 let attemptsRepo
 let poolScheduler
-let failoverRunner
 
 const routingRt = createRoutingRuntime({
   get routingConfig() {
@@ -221,15 +196,6 @@ const routingRt = createRoutingRuntime({
   setPoolScheduler: (v) => {
     poolScheduler = v
   },
-  get healthMonitor() {
-    return healthMonitor
-  },
-  setHealthMonitor: (v) => {
-    healthMonitor = v
-  },
-  get credentialRefreshMonitor() {
-    return credentialRefreshMonitor
-  },
   get kernelWatchdog() {
     return kernelWatchdog
   },
@@ -239,12 +205,6 @@ const routingRt = createRoutingRuntime({
 
   get notifyMonitor() {
     return notifyMonitor
-  },
-  get failoverRunner() {
-    return failoverRunner
-  },
-  setFailoverRunner: (v) => {
-    failoverRunner = v
   },
   get runtimeRepo() {
     return runtimeRepo
@@ -285,10 +245,6 @@ const {
 routingConfig = loadRoutingConfig()
 migrateLegacyOpenAIPolicies(routingConfig)
 setManualScheduleWins(routingConfig.pool?.manual_schedule_wins)
-if (routingConfig.official_cc) {
-  routingConfig.official_cc = normalizeOfficialCcConfig(routingConfig.official_cc)
-}
-routingConfig.health_probe = normalizeHealthProbeConfig(routingConfig.health_probe)
 routingConfig.usage_probe = normalizeUsageProbeConfig(routingConfig.usage_probe)
 routingConfig.notify = normalizeNotifyConfig(routingConfig.notify)
 routingConfig.tiers = normalizeTiers(routingConfig.tiers, routingConfig.quota, routingConfig.concurrency)
@@ -301,7 +257,7 @@ accountQuota = new AccountQuota({
     account_id: v.account_uuid || v.id,
     vm_id: v.id,
     email: v.email,
-    type: normalizeCredentialMode(v.credential_mode),
+    type: 'oauth',
     max_concurrency: v.policy?.maxConcurrency ?? routingConfig?.concurrency?.default_max_per_account ?? 2,
     max_rpm: v.policy?.maxRpm ?? routingConfig?.concurrency?.default_max_rpm ?? 0,
   })),
@@ -404,7 +360,7 @@ try {
 }
 
 function accountForUsageProbe(vm) {
-  const keys = [vm?.claude?.account_uuid, vm?.account_uuid, vm?.id].filter(Boolean)
+  const keys = [vm?.account_uuid, vm?.id].filter(Boolean)
   for (const key of keys) {
     try {
       const acc = accountQuota.repo.get(key)
@@ -423,7 +379,7 @@ const USAGE_ACTIVE_WINDOW_MS = 5 * 3600_000
 /** Serving traffic within one 5h window, or still holding pinned conversations (#163). */
 function usageProbeActive(vm, account) {
   if (isCodexVm(vm)) return false
-  const id = account?.account_id || vm?.claude?.account_uuid || vm?.account_uuid || vm?.id
+  const id = account?.account_id || vm?.account_uuid || vm?.id
   const lastUsed = Number(poolScheduler?.lastUsed?.get?.(id) || runtimeRepo?.get?.(id)?.last_used_at || 0)
   if (lastUsed && Date.now() - lastUsed < USAGE_ACTIVE_WINDOW_MS) return true
   return (stickyRouter?.boundKeys?.({ accountId: id, vmId: vm?.id }) || []).length > 0
@@ -431,7 +387,7 @@ function usageProbeActive(vm, account) {
 
 function attachSlotRuntime(vm) {
   const acc = accountForUsageProbe(vm)
-  const keys = [acc?.account_id, vm?.claude?.account_uuid, vm?.account_uuid, vm?.id].filter(Boolean)
+  const keys = [acc?.account_id, vm?.account_uuid, vm?.id].filter(Boolean)
   for (const key of keys) {
     try {
       const rt = accountQuota.runtimeRepo?.get?.(key)
@@ -447,24 +403,6 @@ function attachSlotRuntime(vm) {
   return vm
 }
 
-healthMonitor = createHealthProbeMonitor({
-  config: routingConfig.health_probe,
-  listTargets: () => listVms(cfg.paths.project).filter(isCodexVm).map(attachSlotRuntime),
-  runChat: (vm, real) =>
-    runVmTestChat({
-      projectRoot: cfg.paths.project,
-      vmId: vm.id,
-      model: real.model,
-      prompt: real.prompt,
-      max_tokens: real.max_tokens,
-      timeoutMs: real.timeout_ms,
-      personaMode: 'overwrite',
-      baseUrl: `http://127.0.0.1:${cfg.port}`,
-      apiKey: cfg.api_key,
-      unofficial: false,
-      extraHeaders: { [HEALTH_REAL_HEADER]: '1' },
-    }),
-})
 const vmTestSchedule = new VmTestScheduleRunner({
   projectRoot: cfg.paths.project,
   settings: () => new SettingsRepo(),
@@ -493,26 +431,6 @@ const accountHealthMonitor = new AccountHealthMonitor({
       accountQuota,
     }),
 })
-credentialRefreshMonitor = createCredentialRefreshMonitor({
-  config: normalizeCredentialRefreshConfig(routingConfig.credential_refresh),
-  listTargets: () =>
-    listVms(cfg.paths.project).filter(isCodexVm).map((vm) => {
-      let lastProbe = vm.last_probe || null
-      try {
-        const acc = accountQuota?.repo?.get?.(vm.account_uuid || vm.id)
-        lastProbe = acc?.unified?.last_probe || acc?.last_probe || lastProbe
-      } catch {}
-      return { ...vm, last_probe: lastProbe }
-    }),
-  refreshOne: (vm) =>
-    refreshWorkerCredentialForVm({
-      vmId: vm.id,
-      vmPath: path.join(cfg.paths.project, 'vms', `${vm.id}.json`),
-      homeDir: path.join(cfg.paths.project, 'vms', vm.id, 'cli-home'),
-      vm: getVm(cfg.paths.project, vm.id) || vm,
-      force: false,
-    }),
-})
 function bootSlot(id) {
   return powerOnSlot({ projectRoot: cfg.paths.project, id, proxyPool, routing: routingConfig })
 }
@@ -521,7 +439,6 @@ kernelWatchdog = createKernelWatchdog({
   listTargets: () => listVms(cfg.paths.project),
   getRouting: () => routingConfig,
   homeDirFor: (vm) => path.join(cfg.paths.project, 'vms', vm.id, 'cli-home'),
-  ensureTelemetry: (vm) => ensureTelemetrySidecar({ projectRoot: cfg.paths.project, vm }),
   revive: (vm) => bootSlot(vm.id),
   healBridges: createSlotBridgeHealer({ projectRoot: cfg.paths.project }),
   onFault: (vm, reason) => {
@@ -539,22 +456,11 @@ usageProbeMonitor = createUsageProbeMonitor({
   listTargets: () => listVms(cfg.paths.project),
   accountForVm: accountForUsageProbe,
   isActive: usageProbeActive,
-  reconcile: (vm, account) => {
-    const id = account?.account_id || vm?.claude?.account_uuid || vm?.account_uuid || vm?.id
-    if (isCodexVm(vm)) {
-      try {
-        syncCodexQuotaSchedule(cfg.paths.project, getVm(cfg.paths.project, vm.id) || vm, {
-          policy: routingConfig.codex?.quota,
-        })
-      } catch {}
-      return
-    }
-    try {
-      accountQuota.persistEffectiveWindows(id)
-    } catch {}
-    try {
-      poolScheduler.syncQuotaSchedule(vm, account)
-    } catch {}
+  reconcile: (vm) => {
+    if (isCodexVm(vm))
+      syncCodexQuotaSchedule(cfg.paths.project, getVm(cfg.paths.project, vm.id) || vm, {
+        policy: routingConfig.codex?.quota,
+      })
   },
   probeOne: (vm) => panel.buildProbeOne({ cfg, accountQuota, id: vm.id, routingConfig }),
 })
@@ -594,10 +500,6 @@ backupService.onRestored((db) => {
   routingConfig = loadRoutingConfig()
   migrateLegacyOpenAIPolicies(routingConfig)
   setManualScheduleWins(routingConfig.pool?.manual_schedule_wins)
-  if (routingConfig.official_cc) {
-    routingConfig.official_cc = normalizeOfficialCcConfig(routingConfig.official_cc)
-  }
-  routingConfig.health_probe = normalizeHealthProbeConfig(routingConfig.health_probe)
   routingConfig.usage_probe = normalizeUsageProbeConfig(routingConfig.usage_probe)
   routingConfig.notify = normalizeNotifyConfig(routingConfig.notify)
   routingConfig.tiers = normalizeTiers(routingConfig.tiers, routingConfig.quota, routingConfig.concurrency)
@@ -613,8 +515,6 @@ backupService.onRestored((db) => {
     maxMb: routingConfig.logging?.max_mb,
     mutedErrorClasses: routingConfig.logging?.muted_error_classes,
   })
-  healthMonitor?.setConfig(routingConfig.health_probe)
-  credentialRefreshMonitor?.setConfig(normalizeCredentialRefreshConfig(routingConfig.credential_refresh))
   kernelWatchdog?.setConfig(normalizeKernelWatchdogConfig(routingConfig.kernel_watchdog))
   usageProbeMonitor?.setConfig(routingConfig.usage_probe)
   notifyMonitor?.setConfig(routingConfig.notify)
@@ -633,74 +533,6 @@ const stats = {
   stream: 0,
   errors: 0,
   by_route: {},
-}
-
-function credentialRefreshClass(result) {
-  return classifyCredentialRefresh(result)
-}
-
-function publicCredentialRefreshResult(vmId, result, { force = false } = {}) {
-  const refreshClass = credentialRefreshClass(result)
-  const credential = result?.credential || {}
-  const out = {
-    ok: !!result?.ok,
-    vm_id: vmId,
-    refresh_owner: 'go-slot-worker',
-    proxy_required: true,
-    force: !!force,
-    refreshed: !!result?.refreshed,
-    shared: !!result?.shared,
-    refresh_class: refreshClass,
-    credential: {
-      has_access: !!credential.has_access,
-      has_refresh: !!credential.has_refresh,
-      needs_refresh: !!credential.needs_refresh,
-      expires_at: credential.expires_at ?? null,
-      ttl_seconds: credential.ttl_seconds ?? null,
-      generation: credential.generation ?? null,
-    },
-  }
-  if (!result?.ok) {
-    out.error = {
-      code: result?.error?.code || 'credential_refresh_failed',
-      message:
-        refreshClass === 'fatal'
-          ? 'OAuth credential was rejected'
-          : refreshClass === 'retryable'
-            ? 'OAuth credential refresh is temporarily unavailable'
-            : 'OAuth credential refresh failed',
-    }
-  }
-  return out
-}
-
-async function refreshWorkerCredentialForVm({ vmId, vmPath, homeDir, vm, force = false }) {
-  // Host RefreshIfNeeded is the credential writer. Slot workers only read AT.
-  const result = await ensureWorkerCredential({ vmId, vm, homeDir }, { force: !!force })
-
-  const published = publicCredentialRefreshResult(vmId, result, { force })
-  if (result.ok) {
-    try {
-      mirrorWorkerCredentialsToVm(vmPath, homeDir, { acceptLiveGrant: true })
-    } catch {}
-    try {
-      invalidateLiveCredentialCache()
-    } catch {}
-    try {
-      const accountId = vm?.claude?.account_uuid || vmId
-      accountQuota.clearGrantRevokeLeftover(accountId)
-      poolScheduler?.clearAuthCooldownFor?.(vmId, accountId)
-      poolScheduler?.clearGrantRevokeCooldownFor?.(vmId, accountId)
-    } catch {}
-  } else if (published.refresh_class !== 'retryable') {
-    try {
-      markVmRefreshError(vmPath, result)
-    } catch {}
-    try {
-      invalidateLiveCredentialCache()
-    } catch {}
-  }
-  return published
 }
 
 const { json, writeSSEHeaders, readBody, readRawBody } = createRespond(cfg, {
@@ -831,14 +663,6 @@ const { handleProtocol, handleSearch, handleImages } = createHandleProtocol({
   get routingConfig() {
     return routingConfig
   },
-  getHealthMonitor: () => healthMonitor,
-  get healthMonitor() {
-    return healthMonitor
-  },
-  getFailoverRunner: () => failoverRunner,
-  get failoverRunner() {
-    return failoverRunner
-  },
   getPoolScheduler: () => poolScheduler,
   get poolScheduler() {
     return poolScheduler
@@ -932,9 +756,6 @@ const handlePanel = createPanelHandler({
   get poolScheduler() {
     return poolScheduler
   },
-  get healthMonitor() {
-    return healthMonitor
-  },
   get usageProbeMonitor() {
     return usageProbeMonitor
   },
@@ -970,7 +791,6 @@ const handlePanel = createPanelHandler({
   initPoolRuntime,
   poolSchedulerConfig,
   requireSlotProxy,
-  refreshWorkerCredentialForVm,
   fetchWorkerModels,
   clusterRoutes,
   clusterManager,
@@ -1015,13 +835,9 @@ const server = http.createServer(async (req, res) => {
         error: { code: 'deployment_standby', message: '迁移副本处于待机；账号测试、刷新和调度尚未启用。' },
       })
 
-    if (isTelemetryPath(p)) {
-      return json(res, 200, telemetryInterceptResponse(p))
-    }
-
     if (
       backupService.isRestoring &&
-      (p.startsWith('/v1/') || p === '/messages' || p === '/chat/completions' || p === '/responses')
+      (p.startsWith('/v1/') || p === '/chat/completions' || p === '/responses')
     ) {
       return json(
         res,
@@ -1060,7 +876,6 @@ const server = http.createServer(async (req, res) => {
         service: 'Codex-VMapi',
         base_url: cfg.base_url,
         rewrite: cfg.rewrite.enabled ? 'on' : 'off',
-        intercept_rules: cfg.intercept.rules.length,
         active_vm: getActiveVmId(cfg.paths.project),
         features: hostProfile
           ? ['stream', 'protocol-convert', 'account-pool-failover', 'official-codex', 'account_usage']
@@ -1075,7 +890,6 @@ const server = http.createServer(async (req, res) => {
             }
           : LIMITATIONS,
         stats,
-        health_probe: healthMonitor?.getSnapshot?.() || null,
       })
     }
 
@@ -1098,10 +912,8 @@ const server = http.createServer(async (req, res) => {
         endpoints: {
           chat_completions: '/v1/chat/completions',
           responses: '/v1/responses',
-          messages: '/v1/messages',
           usage: '/v1/usage',
           models: '/v1/models',
-          intercept_rules: '/admin/intercept/rules',
         },
         vm: { id: cfg.vm.id, email: cfg.vm.email },
       })
@@ -1130,14 +942,6 @@ const server = http.createServer(async (req, res) => {
         getPoolScheduler: () => poolScheduler,
       })
     }
-    if (req.method === 'POST' && (p === '/v1/messages' || p === '/messages')) {
-      return await handleProtocol(req, res, 'anthropic.messages', p)
-    }
-    if (req.method === 'POST' && (p === '/v1/messages/count_tokens' || p === '/messages/count_tokens')) {
-      if (!requireAuth(req, res)) return
-      return json(res, 410, { error: { code: 'feature_retired', message: '此令牌计数服务已停用' } })
-    }
-
     if (req.method === 'POST' && (p === '/v1/chat/completions' || p === '/chat/completions')) {
       return await handleProtocol(req, res, 'openai.chat', p)
     }
@@ -1218,9 +1022,7 @@ const pub = {
     health: publicEndpoint('/health'),
     chat: publicEndpoint('/v1/chat/completions'),
     responses: publicEndpoint('/v1/responses'),
-    messages: publicEndpoint('/v1/messages'),
     usage: publicEndpoint('/v1/usage'),
-    intercept_rules: publicEndpoint('/admin/intercept/rules'),
   },
 }
 // Never persist the raw API key. Public snapshot only.
@@ -1245,12 +1047,6 @@ async function shutdown(signal) {
   } catch {}
   try {
     proxyPool.stopScheduler()
-  } catch {}
-  try {
-    healthMonitor?.stop?.()
-  } catch {}
-  try {
-    credentialRefreshMonitor?.stop?.()
   } catch {}
   try {
     kernelWatchdog?.stop?.()
@@ -1300,16 +1096,6 @@ server.listen(cfg.port, cfg.host, () => {
       accountHealthMonitor.start()
     } catch (e) {
       console.warn('[vm-test-schedule] start failed', e?.message || e)
-    }
-    try {
-      healthMonitor?.start?.({ immediate: true })
-    } catch (e) {
-      console.warn('[health-probe] start failed', e?.message || e)
-    }
-    try {
-      credentialRefreshMonitor?.start?.({ immediate: true })
-    } catch (e) {
-      console.warn('[credential-refresh] start failed', e?.message || e)
     }
     try {
       kernelWatchdog?.start?.({ immediate: true })

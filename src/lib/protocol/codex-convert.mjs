@@ -1,9 +1,9 @@
 /**
- * Convert OpenAI Chat/Completions (and optional Anthropic) bodies to Codex Responses.
+ * Convert OpenAI Chat/Completions bodies to Codex Responses.
  * Native openai.responses bodies pass through after identity strip.
  * Request/usage shapes follow codex-proxy-rs (system→developer, extract_usage).
  */
-import { extractOpenaiUsage, openaiAnthropicUsageFromExtract, openaiChatUsageFromExtract } from './openai-usage.mjs'
+import { extractOpenaiUsage, openaiChatUsageFromExtract } from './openai-usage.mjs'
 import { officialTurnEffort } from './log-fields.mjs'
 
 const IDENTITY_KEYS = [
@@ -306,19 +306,6 @@ export function normalizeCodexResponsesInput(body = {}) {
   return stripUnsupportedCodexFields(next)
 }
 
-export function anthropicToCodexResponses(body = {}) {
-  const messages = Array.isArray(body.messages) ? body.messages : []
-  const system = typeof body.system === 'string' ? [{ role: 'system', content: body.system }] : []
-  return chatToCodexResponses({
-    model: body.model,
-    messages: [...system, ...messages],
-    tools: body.tools,
-    tool_choice: body.tool_choice,
-    stream: body.stream,
-    max_tokens: body.max_tokens,
-  })
-}
-
 export function toCodexResponses(protocol, body, convert = {}, turnHeader) {
   const stripped = stripCodexIdentity(body)
   if (protocol === 'openai.responses') {
@@ -352,9 +339,6 @@ export function toCodexResponses(protocol, body, convert = {}, turnHeader) {
   }
   if (protocol === 'openai.completions' && convert.completions_to_codex !== false) {
     return { ok: true, body: stripUnsupportedCodexFields(completionsToCodexResponses(stripped)), converted: true }
-  }
-  if (protocol === 'anthropic.messages' && convert.anthropic_to_codex === true) {
-    return { ok: true, body: stripUnsupportedCodexFields(anthropicToCodexResponses(stripped)), converted: true }
   }
   return { ok: false, code: 'protocol_not_allowed' }
 }
@@ -488,7 +472,7 @@ function parseSseData(line) {
 /**
  * kin-codex-kernel labels every Responses SSE frame `event: response`. OpenAI names each
  * frame after its payload (`event: response.created`, `event: response.output_text.delta`,
- * ...), and relays such as claude-code-hub classify frames by that name, so a kernel stream
+ * ...), and clients classify frames by that name, so a kernel stream
  * reads to them as one with no content and no completion. Returns a per-stream mapper from
  * one raw kernel line to the text to write: the kernel's event line is held and re-emitted
  * as `event: <data.type>` in front of its data line ('' while held).
@@ -531,154 +515,6 @@ function outputTextFromCodex(body = {}) {
   walk(resp.output)
   if (!chunks.length && typeof resp.output_text === 'string') chunks.push(resp.output_text)
   return chunks.join('')
-}
-
-export function createAnthropicSseState() {
-  return { ...createChatSseState('msg_codex'), started: false, model: '', text: '', textIndex: null }
-}
-
-function anthropicEvent(type, payload) {
-  return `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`
-}
-
-export function responsesSseToAnthropicEvents(line, state = createAnthropicSseState()) {
-  const parsed = parseSseData(line)
-  if (parsed.skip || state.finished) return null
-  const event = parsed.event || {}
-  const type = event.type || ''
-  if (event.response?.id) state.id = event.response.id
-  if (event.response?.model) state.model = event.response.model
-  const frames = []
-  const ensureStart = () => {
-    if (state.started) return
-    state.started = true
-    frames.push(
-      anthropicEvent('message_start', {
-        message: {
-          id: state.id,
-          type: 'message',
-          role: 'assistant',
-          model: state.model || 'gpt',
-          content: [],
-          stop_reason: null,
-          usage: { input_tokens: 0, output_tokens: 0 },
-        },
-      }),
-    )
-  }
-  const emitTool = (slot, calls) => {
-    ensureStart()
-    for (const call of calls) {
-      if (call.type === 'function') {
-        frames.push(
-          anthropicEvent('content_block_start', {
-            index: slot.index,
-            content_block: { type: 'tool_use', id: slot.id, name: slot.name, input: {} },
-          }),
-        )
-        if (slot.custom)
-          frames.push(
-            anthropicEvent('content_block_delta', {
-              index: slot.index,
-              delta: { type: 'input_json_delta', partial_json: '{"input":"' },
-            }),
-          )
-      } else {
-        const piece = call.function.arguments
-        frames.push(
-          anthropicEvent('content_block_delta', {
-            index: slot.index,
-            delta: { type: 'input_json_delta', partial_json: slot.custom ? JSON.stringify(piece).slice(1, -1) : piece },
-          }),
-        )
-      }
-    }
-  }
-  const closeTool = (slot) => {
-    if (slot.closed) return
-    if (slot.custom)
-      frames.push(
-        anthropicEvent('content_block_delta', {
-          index: slot.index,
-          delta: { type: 'input_json_delta', partial_json: '"}' },
-        }),
-      )
-    frames.push(anthropicEvent('content_block_stop', { index: slot.index }))
-    slot.closed = true
-  }
-  const fullItem = (item, index) => {
-    if (item?.type !== 'function_call' && item?.type !== 'custom_tool_call') return
-    const slot = bindTool(state, [index, item.call_id, item.id], { id: item.call_id || item.id, name: item.name })
-    slot.custom = item.type === 'custom_tool_call'
-    emitTool(slot, toolDoneDeltas(slot, item.arguments ?? item.input))
-    closeTool(slot)
-  }
-  if (
-    (type === 'response.output_item.added' || type === 'response.output_item.done') &&
-    (event.item?.type === 'function_call' || event.item?.type === 'custom_tool_call')
-  ) {
-    const item = event.item
-    const slot = bindTool(state, [event.output_index, event.item_id, item.call_id, item.id], {
-      id: item.call_id || item.id,
-      name: item.name,
-    })
-    slot.custom = item.type === 'custom_tool_call'
-    emitTool(slot, toolDoneDeltas(slot, item.arguments ?? item.input))
-    if (type === 'response.output_item.done') closeTool(slot)
-    return frames.join('') || null
-  }
-  if (type === 'response.function_call_arguments.delta' || type === 'response.custom_tool_call_input.delta') {
-    const slot = bindTool(state, [event.output_index, event.item_id])
-    slot.custom = type === 'response.custom_tool_call_input.delta'
-    const calls = []
-    const header = toolHeaderDelta(slot)
-    if (header) calls.push(header)
-    if (typeof event.delta === 'string' && event.delta) {
-      slot.args += event.delta
-      calls.push({ index: slot.index, function: { arguments: event.delta } })
-    }
-    emitTool(slot, calls)
-    return frames.join('') || null
-  }
-  if (type === 'response.function_call_arguments.done' || type === 'response.custom_tool_call_input.done') {
-    const slot = bindTool(state, [event.output_index, event.item_id], { name: event.name })
-    slot.custom = type === 'response.custom_tool_call_input.done'
-    emitTool(slot, toolDoneDeltas(slot, event.arguments ?? event.input))
-    closeTool(slot)
-    return frames.join('') || null
-  }
-  if (type === 'response.output_text.delta' || (type.startsWith('response.reasoning_') && event.delta)) {
-    const content = event.delta || event.text || ''
-    if (!content) return null
-    ensureStart()
-    if (state.textIndex == null) {
-      state.textIndex = state.seq++
-      frames.push(
-        anthropicEvent('content_block_start', { index: state.textIndex, content_block: { type: 'text', text: '' } }),
-      )
-    }
-    state.text += content
-    frames.push(
-      anthropicEvent('content_block_delta', { index: state.textIndex, delta: { type: 'text_delta', text: content } }),
-    )
-    return frames.join('')
-  }
-  if (type === 'response.completed' || type === 'response.done' || parsed.done) {
-    ensureStart()
-    for (const [index, item] of (event.response?.output || []).entries()) fullItem(item, index)
-    for (const slot of new Set(state.tools.values())) closeTool(slot)
-    if (state.textIndex != null) frames.push(anthropicEvent('content_block_stop', { index: state.textIndex }))
-    frames.push(
-      anthropicEvent('message_delta', {
-        delta: { stop_reason: state.sawTool ? 'tool_use' : 'end_turn' },
-        usage: openaiAnthropicUsageFromExtract(extractOpenaiUsage(event.response?.usage || event.usage)),
-      }),
-    )
-    frames.push(anthropicEvent('message_stop', {}))
-    state.finished = true
-    return frames.join('')
-  }
-  return null
 }
 
 export function assembleCodexBodyFromSse(chunks = [], fallback = {}) {
@@ -747,43 +583,4 @@ export function assembleCodexBodyFromSse(chunks = [], fallback = {}) {
 /** Conversion errors a client should see as a structured 502, not a crash. */
 export function isToolArgumentsError(error) {
   return error?.code === 'tool_arguments_mismatch' || error?.code === 'tool_arguments_invalid'
-}
-
-function toolUseInput(item) {
-  if (item.type === 'custom_tool_call') return { input: item.input || '' }
-  const args = item.arguments
-  if (args && typeof args === 'object' && !Array.isArray(args)) return args
-  let parsed = null
-  try {
-    parsed = JSON.parse(args || '{}')
-  } catch {}
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
-  const error = new Error(`Codex tool ${item.name || item.call_id || ''} arguments are not a JSON object`)
-  error.code = 'tool_arguments_invalid'
-  throw error
-}
-
-export function codexBodyToAnthropicMessage(body = {}, model = '') {
-  const resp = body?.response && typeof body.response === 'object' ? body.response : body
-  const content = []
-  for (const item of resp.output || []) {
-    if (item.type === 'function_call' || item.type === 'custom_tool_call') {
-      content.push({ type: 'tool_use', id: item.call_id || item.id, name: item.name, input: toolUseInput(item) })
-    } else {
-      for (const block of item.content || []) {
-        if (block.type === 'output_text' || block.type === 'text')
-          content.push({ type: 'text', text: block.text || '' })
-      }
-    }
-  }
-  if (!content.length) content.push({ type: 'text', text: outputTextFromCodex(resp) })
-  return {
-    id: resp?.id || 'msg_codex',
-    type: 'message',
-    role: 'assistant',
-    model: resp?.model || model || 'gpt',
-    content,
-    stop_reason: content.some((block) => block.type === 'tool_use') ? 'tool_use' : 'end_turn',
-    usage: openaiAnthropicUsageFromExtract(extractOpenaiUsage(resp?.usage || body?.usage || {})),
-  }
 }

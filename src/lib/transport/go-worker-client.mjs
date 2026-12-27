@@ -1,62 +1,16 @@
+import { hasCredentialPresence, hasAccessPresence, hasRefreshPresence } from '../oauth/oauth-credentials.mjs'
 import http from 'node:http'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { prepareOutboundHeaders } from '../protocol/outbound-attempt.mjs'
-import { sanitizeAnthropicBodyForBetaTokens } from '../protocol/anthropic-policy.mjs'
-import { withRequestProtocolBetas } from '../protocol/claude-code-betas.mjs'
-import { pinThreadBetas, rememberThreadTurn } from '../protocol/thread-betas.mjs'
-import { applyThinkingDisplay, thinkingDisplayMode } from '../protocol/thinking.mjs'
-import { sealClaudeCodeCch } from '../identity/cch.mjs'
-import { credentialModeFromOauth } from '../oauth/credential-mode.mjs'
 import { isCrsMock, writeCrsTrace, mockCrsPayload, emitMockSse } from './crs-mock.mjs'
-import {
-  classifyCredentialRefresh,
-  hasAccessPresence,
-  hasCredentialPresence,
-  hasRefreshPresence,
-  needsRefresh,
-  readWorkerCredentialFile,
-  REFRESH_SKEW_MS,
-  writeWorkerCredentialFile,
-  ensureOfficialCredentialLink,
-  authLoginBlocksRefresh,
-} from '../oauth/oauth-credentials.mjs'
-import { isApiKeyMode } from '../oauth/credential-mode.mjs'
-import { runSlotOauth } from './slot-oauth.mjs'
-import { slotHost } from '../vm/slot-host.mjs'
-import { applyClaudeSSELineToMessage, createClaudeMessageAssembler } from '../protocol/convert.mjs'
 import {
   clientCancelledResult,
   isClientCancelledResult,
-  isCompleteAssistantMessage,
   isWrapConnectionError,
 } from '../core/errors.mjs'
-import { extraHeadersFromLimitError } from '../pool/quota-window.mjs'
 
 const MAX_BODY = 64 * 1024 * 1024
-const credentialRefreshTail = new Map()
-
-function withCredentialRefreshLock(key, fn) {
-  const prev = credentialRefreshTail.get(key) || Promise.resolve()
-  let release
-  const gate = new Promise((resolve) => {
-    release = resolve
-  })
-  const tail = prev.catch(() => {}).then(() => gate)
-  credentialRefreshTail.set(key, tail)
-  return prev
-    .catch(() => {})
-    .then(async () => {
-      try {
-        return await fn()
-      } finally {
-        release()
-        if (credentialRefreshTail.get(key) === tail) credentialRefreshTail.delete(key)
-      }
-    })
-}
-
 export function workerPaths(exec = {}) {
   const slotRoot = exec.homeDir ? path.dirname(exec.homeDir) : null
   const runDir = exec.vm?.runtime?.worker_run_dir || (slotRoot ? path.join(slotRoot, 'run') : null)
@@ -208,7 +162,7 @@ function mergeRateLimitHeaders(headers = {}) {
     for (const [key, value] of Object.entries(parsed)) {
       if (value == null || value === '') continue
       const lower = String(key).toLowerCase()
-      if (lower.startsWith('anthropic-ratelimit-') || lower === 'retry-after' || lower === 'request-id') {
+      if (lower.startsWith('x-codex-') || lower === 'retry-after' || lower === 'request-id') {
         out[lower] = String(value)
       }
     }
@@ -278,7 +232,7 @@ export function isDownstreamCommitEvent(event) {
  * A generated tool name is first output: name-only tools often never send a
  * parameter delta. Omitted thinking reports generated tokens without text.
  * Connection metadata, empty blocks, and trailers are not TTFT.
- * Shared Claude/Codex kernel stream path only; API transport still stamps the
+ * Codex kernel stream path only; API transport still stamps the
  * first `data:` line in api-protocol.mjs.
  */
 function hasGeneratedContent(block) {
@@ -344,11 +298,7 @@ export function restoreKernelErrorStatus(result = {}, { now = Date.now() } = {})
   if (!(body?.type === 'error' || body?.error)) return result
   const status = semanticStatusForStreamError(body)
   if (status !== 403 && status !== 429 && status !== 529) return result
-  const headers =
-    status === 429
-      ? extraHeadersFromLimitError(String(body?.error?.message || ''), result.headers || {}, now)
-      : result.headers
-  return { ...result, status, headers, terminalState: 'rejected' }
+  return { ...result, status, terminalState: 'rejected' }
 }
 
 /**
@@ -383,11 +333,10 @@ export function restoreUncommittedHop(result = {}, { now = Date.now() } = {}) {
     if (code && code !== 'empty_response') {
       const retryAfter = body?.error?.retry_after
       const coded = retryAfter ? { ...(result.headers || {}), 'retry-after': String(retryAfter) } : result.headers
-      const headers = status === 429 ? extraHeadersFromLimitError(message, coded || {}, now) : coded
       return {
         ...result,
         status,
-        headers,
+        headers: coded,
         terminalState: status === 502 ? result.terminalState || 'incomplete' : 'rejected',
         streamError: status !== 502,
       }
@@ -396,10 +345,8 @@ export function restoreUncommittedHop(result = {}, { now = Date.now() } = {}) {
       if (isWrapConnectionError(message)) return { ...result, ok: false, terminalState: 'incomplete' }
       return unfinishedEmptyHop(result)
     }
-    const headers =
-      status === 429 ? extraHeadersFromLimitError(String(message), result.headers || {}, now) : result.headers
     const terminalState = status === 502 ? result.terminalState : 'rejected'
-    return { ...result, status, headers, terminalState, streamError: status !== 502 }
+    return { ...result, status, terminalState, streamError: status !== 502 }
   }
   if (Array.isArray(body?.content) && body.content.length) return result
   return unfinishedEmptyHop(result)
@@ -417,7 +364,7 @@ function dumpSessionEnvelope(envelope) {
     const rec = {
       ts: new Date().toISOString(),
       hop: 'go-worker-envelope',
-      note: 'This is the JSON body+headers the slot worker POSTs to api.anthropic.com/v1/messages. Authorization is attached by the worker from OAuth and is not in this envelope.',
+      note: 'Codex Responses request. Authorization is attached by the worker from OAuth and is not in this envelope.',
       stream: envelope.stream,
       delivery_mode: envelope.delivery_mode,
       headers,
@@ -428,89 +375,13 @@ function dumpSessionEnvelope(envelope) {
   } catch {}
 }
 
-/**
- * `cliHop`: the slot cli-node builds the wire and always sends
- * mid-conversation-system; the kernel drops these envelope headers. Gating the
- * body on the VM's HTTP betas would lift every role=system turn into system[],
- * so system grows each turn and no cached prefix is ever read.
- */
-export function finalizeWorkerPayload({
-  body,
-  reqHeaders,
-  exec,
-  identity,
-  routing,
-  want1m = false,
-  cliHop = false,
-  requestContext = null,
-} = {}) {
-  const model = body?.model || ''
-  const credMode = credentialModeFromOauth(exec?.vm?.claude || {})
-  const headers = prepareOutboundHeaders(reqHeaders, exec?.homeDir, identity, model, {
-    credentialMode: credMode,
-    want1m: want1m === true,
-  })
-  const displayed =
-    requestContext?.purpose === 'auto_mode_classifier' ? body : applyThinkingDisplay(body, thinkingDisplayMode(routing))
-  const thread = pinThreadBetas(
-    displayed,
-    withRequestProtocolBetas(String(headers?.['anthropic-beta'] || '').split(','), displayed),
-  )
-  const betas = thread.betas
-  headers['anthropic-beta'] = betas.join(',')
-  // Envelope headers are discarded; the existing MessageRequest.betas channel
-  // carries request gates to the native CLI, which builds the actual HTTP wire.
-  const gated = cliHop
-    ? { ...displayed, betas }
-    : sanitizeAnthropicBodyForBetaTokens(displayed, headers['anthropic-beta'])
-  return {
-    headers,
-    body: sealClaudeCodeCch(gated, { enabled: routing?.compatibility?.cch_enabled !== false, seal: !cliHop }),
-    thread: thread.turn,
-  }
-}
-
-function workerEnvelope({
-  requestContext = null,
-  body,
-  reqHeaders,
-  exec,
-  identity,
-  routing,
-  stream,
-  deliveryMode,
-  want1m = false,
-  cacheTtl = null,
-  preserveCacheBreakpoints = null,
-  cliHop = false,
-} = {}) {
-  const finalized = finalizeWorkerPayload({
-    body,
-    reqHeaders,
-    exec,
-    identity,
-    routing,
-    want1m,
-    cliHop,
-    requestContext,
-  })
-  const envelope = {
-    ...(requestContext ? { request_context: requestContext } : {}),
-    body: finalized.body,
-    headers: finalized.headers,
-    stream: !!stream,
-    delivery_mode: deliveryMode || 'realtime',
-    preserve_cache_breakpoints: preserveCacheBreakpoints == null ? cacheTtl == null : preserveCacheBreakpoints === true,
-    cache_ttl: cacheTtl == null ? null : String(cacheTtl),
-  }
+function workerEnvelope({ body, stream, requestContext, deliveryMode } = {}) {
+  const envelope = { body, stream: !!stream, headers: {}, delivery_mode: deliveryMode || 'realtime' }
+  if (requestContext) envelope.request_context = requestContext
   dumpSessionEnvelope(envelope)
-  return { envelope, thread: finalized.thread }
+  return { envelope }
 }
 
-/**
- * 把这一跳真正 POST 给槽位 worker 的 envelope 交给调用方（请求日志据此记录出站 body / headers）。
- * 只是旁路观察：回调抛错也不能影响这一跳。
- */
 function reportEnvelope(onEnvelope, envelope) {
   if (typeof onEnvelope !== 'function') return
   try {
@@ -539,22 +410,13 @@ export async function callGoWorker({
   want1m = false,
   cacheTtl = null,
   preserveCacheBreakpoints = null,
-  requestPath = '/internal/v1/messages',
+  requestPath = '/internal/v1/codex/responses',
   envelope = null,
   cliHop = false,
   onEnvelope = null,
 } = {}) {
   if (isCrsMock()) {
-    const { body: outboundBody, headers } = finalizeWorkerPayload({
-      body,
-      reqHeaders,
-      exec,
-      identity,
-      routing,
-      want1m,
-      cliHop,
-      requestContext,
-    })
+    const { body: outboundBody, headers } = envelope || workerEnvelope({ body }).envelope
     reportEnvelope(onEnvelope, { body: outboundBody, headers })
     writeCrsTrace({ body: outboundBody, headers, stream: false })
     const mock = mockCrsPayload({ scenario: mockScenario(exec) })
@@ -597,7 +459,6 @@ export async function callGoWorker({
     const parsed = parseJson(data)
     const headers = mergeRateLimitHeaders(publicHeaders(response.headers))
     const ok = response.statusCode >= 200 && response.statusCode < 300 && parsed?.type !== 'error'
-    if (ok) rememberThreadTurn(parsed?.id, prepared.thread)
     return restoreKernelErrorStatus({
       ok,
       status: response.statusCode || 0,
@@ -609,7 +470,6 @@ export async function callGoWorker({
       stopReason: parsed?.stop_reason || null,
       terminalState: headers['x-terminal-state'] || null,
       transportError: false,
-      threadBetas: prepared.thread,
     })
   } catch (error) {
     return {
@@ -649,25 +509,16 @@ export async function streamGoWorker({
   want1m = false,
   cacheTtl = null,
   preserveCacheBreakpoints = null,
-  requestPath = '/internal/v1/messages',
+  requestPath = '/internal/v1/codex/responses',
   envelope = null,
   cliHop = false,
   onEnvelope = null,
   onOutboundHeaders = null,
   onCacheDiagnostics = null,
-  sseProtocol = 'claude',
+  sseProtocol = 'responses',
 } = {}) {
   if (isCrsMock()) {
-    const { body: outboundBody, headers } = finalizeWorkerPayload({
-      body,
-      reqHeaders,
-      exec,
-      identity,
-      routing,
-      want1m,
-      cliHop,
-      requestContext,
-    })
+    const { body: outboundBody, headers } = envelope || workerEnvelope({ body }).envelope
     reportEnvelope(onEnvelope, { body: outboundBody, headers })
     writeCrsTrace({ body: outboundBody, headers, stream: true })
     const scenario = mockScenario(exec)
@@ -783,7 +634,6 @@ export async function streamGoWorker({
         committed: false,
         terminalState: headers['x-terminal-state'] || 'error',
         transportError: false,
-        threadBetas: prepared.thread,
       })
     }
     let buffer = ''
@@ -794,7 +644,6 @@ export async function streamGoWorker({
     let sseModel = null
     let sseStop = null
     let sseRateHeaders = {}
-    const assembler = createClaudeMessageAssembler()
     const pendingLines = []
     const takeSseEvent = () => {
       try {
@@ -842,8 +691,6 @@ export async function streamGoWorker({
             },
           }
       }
-      if (event.type === 'message_stop') sawMessageStop = true
-      if (event.type === 'message_start') rememberThreadTurn(event.message?.id, prepared.thread)
       const evUsage = usageFromSseEvent(event)
       if (evUsage) sseUsage = mergeUsage(sseUsage, evUsage)
       if (event.message?.model) sseModel = event.message.model
@@ -855,7 +702,6 @@ export async function streamGoWorker({
     const idleMs = Math.max(0, Number(idleTimeoutMs) || 0)
     let lastChunkAt = Date.now()
     let sawChunk = false
-    let sawMessageStop = false
     let outboundHeadersFrame = false
     let idleTimer = null
     if (firstByteMs > 0 || idleMs > 0) {
@@ -906,7 +752,6 @@ export async function streamGoWorker({
             sawChunk = true
             lastChunkAt = Date.now()
           }
-          applyClaudeSSELineToMessage(line, assembler)
           if (line.startsWith('data:')) {
             const piece = line.slice(5).trim()
             if (piece && piece !== '[DONE]') {
@@ -931,7 +776,6 @@ export async function streamGoWorker({
         if (sawChunk && !outboundHeadersFrame && buffer) lastChunkAt = Date.now()
       }
       if (buffer && !outboundHeadersFrame) {
-        applyClaudeSSELineToMessage(buffer, assembler)
         await emitLine(buffer)
       }
       if (dataBuf) {
@@ -948,13 +792,8 @@ export async function streamGoWorker({
       }
       const trailers = mergeRateLimitHeaders(publicHeaders(response.trailers))
       const meta = streamMetaFromHeaders({ ...headers, ...trailers })
-      const assembled = assembler.message
-      const stopReason = meta.stopReason || sseStop || assembled?.stop_reason || null
-      const complete =
-        !lastError &&
-        (sseProtocol === 'responses'
-          ? !!responsesTerminal
-          : isCompleteAssistantMessage({ body: assembled, stopReason, sawMessageStop }))
+      const stopReason = meta.stopReason || sseStop || null
+      const complete = !lastError && !!responsesTerminal
       if (!committed && complete) await flushCommit()
       const terminalState = complete ? 'verified' : 'incomplete'
       const rateHeaders = mergeRateLimitHeaders({ ...sseRateHeaders, ...headers, ...trailers })
@@ -969,22 +808,18 @@ export async function streamGoWorker({
         body:
           lastError ||
           responsesTerminal ||
-          (sseProtocol === 'responses'
-            ? { error: { code: 'responses_incomplete_response', message: 'Responses stream ended without completion' } }
-            : assembled || { type: 'message', role: 'assistant', content: [] }),
+          { error: { code: 'responses_incomplete_response', message: 'Responses stream ended without completion' } },
         headers: rateHeaders,
         // Trailer stays authoritative, but it may carry totals only (Codex/Responses hops).
         // Merge so SSE `input_tokens_details` / cache breakdown survives instead of being short-circuited.
-        usage: mergeUsage(mergeUsage(assembled?.usage || null, sseUsage), meta.usage),
-        model: meta.model || sseModel || assembled?.model || null,
+        usage: mergeUsage(mergeUsage(responsesTerminal?.usage || null, sseUsage), meta.usage),
+        model: meta.model || sseModel || responsesTerminal?.model || null,
         stopReason,
-        sawMessageStop,
         ttftMs,
         firstTokenAt: ttftMs == null ? null : startedAt + ttftMs,
         committed,
         terminalState,
         transportError: false,
-        threadBetas: prepared.thread,
       })
     } finally {
       if (idleTimer) clearInterval(idleTimer)
@@ -1024,18 +859,18 @@ export async function streamGoWorker({
 
 export async function workerHealth(exec, { timeoutMs = 3000, signal } = {}) {
   if (isCrsMock()) {
-    const claude = exec?.vm?.claude || {}
-    const hasCredential = hasCredentialPresence(claude)
+    const codex = exec?.vm?.codex || {}
+    const hasCredential = hasCredentialPresence(codex)
     return {
       ok: hasCredential,
       status: hasCredential ? 'ready' : 'degraded',
       vm_id: exec?.vmId || null,
       proxy_configured: true,
       credential: {
-        has_access: hasAccessPresence(claude),
-        has_refresh: hasRefreshPresence(claude),
+        has_access: hasAccessPresence(codex),
+        has_refresh: hasRefreshPresence(codex),
         generation: 1,
-        needs_refresh: !hasAccessPresence(claude),
+        needs_refresh: !hasAccessPresence(codex),
       },
       source: 'go-worker-mock',
     }
@@ -1056,250 +891,4 @@ export async function workerHealth(exec, { timeoutMs = 3000, signal } = {}) {
       code: error.code || 'worker_unavailable',
     }
   }
-}
-
-export async function ensureWorkerCredential(exec, { force = false } = {}) {
-  if (isCrsMock()) {
-    return {
-      ok: true,
-      status: 200,
-      refreshed: !!force,
-      credential: {
-        has_access: hasAccessPresence(exec?.vm?.claude),
-        has_refresh: hasRefreshPresence(exec?.vm?.claude),
-        generation: exec?.vm?.claude?._token_version || 1,
-      },
-    }
-  }
-
-  if (exec?.homeDir) ensureOfficialCredentialLink(exec.homeDir)
-  const credential = readWorkerCredentialFile(exec.homeDir)
-  if (!credential) {
-    return {
-      ok: false,
-      status: 400,
-      refreshed: false,
-      error: { code: 'credential_required', message: 'slot has no credential file' },
-    }
-  }
-
-  const now = Date.now()
-  const apiKey = isApiKeyMode(credential.type || credential.mode)
-  if (!apiKey && authLoginBlocksRefresh(exec?.homeDir, now)) {
-    return {
-      ok: true,
-      status: 200,
-      refreshed: false,
-      refresh_class: 'login_in_progress',
-      credential: credentialSummary(credential, now),
-    }
-  }
-  const alreadyFresh = apiKey || (!force && !needsRefresh(credential.expires_at, now, REFRESH_SKEW_MS))
-  if (alreadyFresh) {
-    return {
-      ok: true,
-      status: 200,
-      refreshed: false,
-      refresh_class: 'already_fresh',
-      credential: credentialSummary(credential, now),
-    }
-  }
-
-  const snapshotRefresh = String(credential.refresh_token || '')
-  const lockKey = String(exec.homeDir || exec.vm?.id || 'credential')
-  return withCredentialRefreshLock(lockKey, async () => {
-    if (exec?.homeDir) ensureOfficialCredentialLink(exec.homeDir)
-    if (!apiKey && authLoginBlocksRefresh(exec?.homeDir)) {
-      const held = readWorkerCredentialFile(exec.homeDir) || credential
-      return {
-        ok: true,
-        status: 200,
-        refreshed: false,
-        refresh_class: 'login_in_progress',
-        credential: credentialSummary(held, Date.now()),
-      }
-    }
-    const live = readWorkerCredentialFile(exec.homeDir) || credential
-    const liveRefresh = String(live?.refresh_token || '')
-    if (snapshotRefresh && liveRefresh && snapshotRefresh !== liveRefresh) {
-      return {
-        ok: true,
-        status: 200,
-        refreshed: false,
-        refresh_class: 'already_fresh',
-        credential: credentialSummary(live, Date.now()),
-      }
-    }
-    const liveNow = Date.now()
-    if (!force && !needsRefresh(live.expires_at, liveNow, REFRESH_SKEW_MS) && !isApiKeyMode(live.type || live.mode)) {
-      return {
-        ok: true,
-        status: 200,
-        refreshed: false,
-        refresh_class: 'already_fresh',
-        credential: credentialSummary(live, liveNow),
-      }
-    }
-    const result = await runSlotOauth(exec, 'refresh', { force: !!force })
-    const body = result?.body || {}
-    const refreshedCredential = readWorkerCredentialFile(exec.homeDir)
-    const mapped = {
-      ok: !!result?.ok,
-      status: result?.status || 0,
-      refreshed: !!body.refreshed,
-      refresh_class: result?.ok ? (body.refreshed ? 'rotated' : 'already_fresh') : undefined,
-      credential: result?.ok ? credentialSummary({ ...(refreshedCredential || {}), ...body }, Date.now()) : undefined,
-      error: result?.ok ? undefined : body.error,
-    }
-    if (!mapped.ok) mapped.refresh_class = classifyCredentialRefresh(mapped)
-    return mapped
-  })
-}
-
-function credentialSummary(credential, now = Date.now()) {
-  if (!credential) return undefined
-  const expiresAt = credential.expires_at ?? null
-  const expiresAtMs =
-    Number(expiresAt) && Number(expiresAt) < 10_000_000_000 ? Number(expiresAt) * 1000 : Number(expiresAt)
-  return {
-    type: credential.type || credential.mode || null,
-    mode: credential.mode || credential.type || null,
-    account_uuid: credential.account_uuid || null,
-    org_uuid: credential.org_uuid || null,
-    email: credential.email || null,
-    scope: credential.scope || null,
-    auth_scheme: credential.auth_scheme || null,
-    has_access: credential.has_access ?? !!(credential.access_token || credential.api_key),
-    has_refresh: credential.has_refresh ?? !!credential.refresh_token,
-    needs_refresh: isApiKeyMode(credential.type || credential.mode)
-      ? false
-      : needsRefresh(expiresAt, now, REFRESH_SKEW_MS),
-    expires_at: expiresAt,
-    ttl_seconds:
-      Number.isFinite(expiresAtMs) && expiresAtMs > 0 ? Math.max(0, Math.ceil((expiresAtMs - now) / 1000)) : null,
-    generation: credential._token_version || null,
-  }
-}
-
-export async function importWorkerCredential(exec, credential, { timeoutMs = 60000, signal } = {}) {
-  try {
-    writeWorkerCredentialFile(exec.homeDir, credential)
-    // Import is the one case where the control plane's credential replaces the slot's copy.
-    await slotHost(exec.vm).onImport(exec.vm, path.dirname(exec.homeDir))
-  } catch (error) {
-    return {
-      ok: false,
-      status: 500,
-      error: { code: 'credential_import_failed', message: String(error.message || error).slice(0, 300) },
-    }
-  }
-  return {
-    ok: true,
-    status: 200,
-    credential: {
-      has_access: !!credential?.access_token || !!credential?.api_key,
-      has_refresh: !!credential?.refresh_token,
-      expires_at: credential?.expires_at || null,
-      generation: Date.now(),
-    },
-  }
-}
-
-export async function callWorkerGet(exec, requestPath, { timeoutMs = 30000, signal } = {}) {
-  if (isCrsMock()) {
-    if (requestPath === '/internal/v1/models') {
-      return {
-        ok: true,
-        status: 200,
-        body: {
-          object: 'list',
-          data: [
-            {
-              id: process.env.KIN_MOCK_MODEL || 'claude-haiku-4-5-20251001',
-              object: 'model',
-              owned_by: 'anthropic',
-            },
-          ],
-        },
-        headers: {},
-        via: 'go-worker-mock',
-      }
-    }
-    if (requestPath === '/internal/identity') {
-      return {
-        ok: true,
-        status: 200,
-        body: {
-          ok: true,
-          identity: {
-            schema_version: '1',
-            runtime_kind: exec?.vm?.runtime?.type || 'docker',
-            hostname: exec?.vmId || 'mock',
-            os_pretty: 'Mock OS',
-            arch: 'x64',
-            goos: 'linux',
-            worker_version: 'mock',
-            collected_at: new Date().toISOString(),
-          },
-        },
-        headers: {},
-        via: 'go-worker-mock',
-      }
-    }
-    if (requestPath === '/internal/oauth/usage') {
-      return {
-        ok: true,
-        status: 200,
-        body: {
-          five_hour: { utilization: 0.12, resets_at: '2026-08-19T20:00:00Z' },
-          seven_day: { utilization: 0.34, resets_at: '2026-08-25T00:00:00Z' },
-          limits: [
-            {
-              kind: 'weekly_scoped',
-              percent: 21,
-              resets_at: '2026-08-25T00:00:00Z',
-              scope: { model: { display_name: 'Fable' } },
-            },
-          ],
-        },
-        headers: {},
-        via: 'go-worker-mock',
-      }
-    }
-  }
-  if (requestPath === '/internal/v1/models') {
-    return runSlotOauth(exec, 'models', { timeoutMs })
-  }
-  if (requestPath === '/internal/oauth/usage') {
-    return runSlotOauth(exec, 'usage', { timeoutMs })
-  }
-  try {
-    const response = await workerRequest(exec, { requestPath, timeoutMs, signal })
-    const data = await readAll(response)
-    return {
-      ok: response.statusCode >= 200 && response.statusCode < 300,
-      status: response.statusCode || 0,
-      body: parseJson(data),
-      headers: mergeRateLimitHeaders(publicHeaders(response.headers)),
-      via: 'go-worker',
-    }
-  } catch (error) {
-    return {
-      ok: false,
-      status: 0,
-      body: {
-        error: { code: error.code || 'worker_unavailable', message: String(error.message || error).slice(0, 300) },
-      },
-      headers: {},
-      via: 'go-worker',
-      transportError: true,
-    }
-  }
-}
-
-export async function countTokensViaWorker(exec, { body, headers = {}, timeoutMs = 45000 } = {}) {
-  if (isCrsMock()) {
-    return { ok: true, status: 200, body: { input_tokens: 8 }, headers: {}, via: 'go-worker-mock' }
-  }
-  return runSlotOauth(exec, 'count-tokens', { body, headers, timeoutMs })
 }

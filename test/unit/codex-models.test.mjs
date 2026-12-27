@@ -4,11 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
-  clearModelsCache,
   isCodexCatalogModel,
-  listOfficialModels,
-  seedModelCatalog,
-  validateOfficialModel,
 } from '../../src/lib/protocol/models.mjs'
 import { parseChatgptModelIds, parseCodexModelCatalog } from '../../src/lib/protocol/codex-models.mjs'
 
@@ -17,23 +13,6 @@ test('catalog treats gpt prefix as Codex family', () => {
   assert.equal(isCodexCatalogModel('gpt-5.6-sol'), true)
   assert.equal(isCodexCatalogModel('claude-sonnet-5'), false)
   assert.equal(isCodexCatalogModel('codex-mini'), false)
-})
-
-test('validateOfficialModel is Claude catalog and does not accept gpt', () => {
-  clearModelsCache()
-  assert.equal(validateOfficialModel('gpt-5.4').ok, false)
-  assert.equal(validateOfficialModel('gpt-4o').ok, false)
-  clearModelsCache()
-})
-
-test('listOfficialModels no longer mixes GPT ids', () => {
-  clearModelsCache()
-  seedModelCatalog()
-  assert.equal(
-    listOfficialModels().some((m) => m.id.startsWith('gpt')),
-    false,
-  )
-  clearModelsCache()
 })
 
 test('parseCodexModelCatalog uses official slug/display_name and drops luna-wm', () => {

@@ -60,11 +60,6 @@ const QUOTA_FIELDS: { key: QuotaKey; label: string; desc: string }[] = [
   { key: 'limit_7d', label: '7d 闸线', desc: '7d 用量到这里写成受限并切号' },
   { key: 'block_on_5h', label: '5h 闸生效', desc: '关掉后不按 5h 拦截' },
   { key: 'block_on_7d', label: '7d 闸生效', desc: '关掉后不按 7d 拦截' },
-  {
-    key: 'weekly_split',
-    label: '周仓拆分',
-    desc: '7d 一半留给 Fable（实验）',
-  },
 ]
 
 const LEVELS = Array.from({ length: 10 }, (_, i) => i + 1)

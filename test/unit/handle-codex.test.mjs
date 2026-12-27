@@ -474,7 +474,7 @@ test('Astra media is validated before admission and normalized once for the kern
   assert.deepEqual(calls[0].input[0].content, [{ type: 'input_audio', audio_url: 'data:audio/mpeg;base64,QUJD' }])
 })
 
-test('GPT on anthropic.messages converts and pins a GPT slot', async () => {
+test('old conversion settings cannot dispatch a GPT slot', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kin-codex-anth-'))
   writeGptVm(root, 'vm-gpt-a')
   const writes = []
@@ -530,10 +530,10 @@ test('GPT on anthropic.messages converts and pins a GPT slot', async () => {
       },
     },
   })
-  assert.equal(logBag.vm_id, 'vm-gpt-a')
-  assert.equal(logBag.error_code, undefined)
-  assert.match(writes.join(''), /message_start/)
-  assert.match(writes.join(''), /Hi/)
+  assert.equal(res.statusCode, 400)
+  assert.equal(logBag.vm_id, undefined)
+  assert.equal(logBag.error_code, 'protocol_not_allowed')
+  assert.deepEqual(writes, [])
   fs.rmSync(root, { recursive: true, force: true })
 })
 

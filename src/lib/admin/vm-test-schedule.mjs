@@ -168,7 +168,7 @@ function assertCron(cron, timezone) {
 }
 
 function defaultDialogParams(vm) {
-  const models = listTestableModels(isCodexVm(vm) ? 'openai' : 'anthropic')
+  const models = listTestableModels(isCodexVm(vm) ? 'openai' : 'unsupported')
   const model = models[0]?.id || ''
   if (!model) {
     throw new VmTestScheduleError('no test model available for this vm', 'test_model_missing', 400)
@@ -230,8 +230,8 @@ export function normalizeVmTestSchedule(input, vm) {
     if (maxTokens != null || reasoningEffort == null) {
       throw new VmTestScheduleError('Codex schedules require reasoning_effort and omit max_tokens')
     }
-  } else if (maxTokens == null || reasoningEffort != null) {
-    throw new VmTestScheduleError('Claude schedules require max_tokens and omit reasoning_effort')
+  } else {
+    throw new VmTestScheduleError('Only Codex accounts support schedules')
   }
 
   return {
@@ -261,7 +261,7 @@ function normalizeSyncTest(test, structure) {
       max_tokens: test.max_tokens ?? null,
       reasoning_effort: test.reasoning_effort ?? null,
     },
-    { platform: codex ? 'openai' : 'anthropic' },
+    { platform: 'openai' },
   )
   return {
     enabled: config.enabled,
@@ -524,7 +524,7 @@ export class VmTestScheduleRunner {
 
   /**
    * `test` copies the whole scheduled test (switch, model, prompt, token/effort).
-   * A slot of the other kind (Claude vs Codex) keeps its own dialog params, since
+   * A slot of the other kind (unsupported) keeps its own dialog params, since
    * a model of one kind cannot run on the other; switch and timing still apply.
    */
   syncSchedules({ scope, vmIds = [], schedule, test = null }) {

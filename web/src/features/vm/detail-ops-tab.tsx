@@ -30,7 +30,6 @@ import { AccountHardwareSetting } from './account-hardware-setting'
 type VmOpsTabProps = {
   vm: Vm
   proxy: VmProxySnap
-  officialCc: boolean
   credType: CredType
   canRefresh: boolean
   refreshBlocked: string

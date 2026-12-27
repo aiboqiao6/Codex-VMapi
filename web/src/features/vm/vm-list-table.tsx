@@ -4,7 +4,7 @@ import type { UsageAccountRow } from '@/types/panel-usage'
 import type { Vm } from '@/types/panel-vm'
 import type { StatusTone } from '@/types/status'
 import { GripVertical, RotateCcw } from 'lucide-react'
-import { expiresAtToMs, fmtResetClock } from '@/lib/fable-status'
+import { expiresAtToMs, fmtResetClock } from '@/lib/quota-status'
 import { tierVisual } from '@/lib/tier-visual'
 import { cn } from '@/lib/utils'
 import { isCodexVm, slotNameLabel } from '@/lib/vm-kind'
@@ -144,7 +144,7 @@ function PriorityChip({ vm }: { vm: Vm }) {
 
 /**
  * 类型列：调用形式（console / oauth / api）+ 调度优先级，下一行是周窗口重置时刻。
- * 平台（Claude / GPT）与 pro / max 等级都在「账号」列，不在这里重复。
+ * 平台（GPT）与 pro / max 等级都在「账号」列，不在这里重复。
  */
 function TypeCell({ vm, now }: { vm: Vm; now: number }) {
   const hasToken = Boolean(vm.has_token)

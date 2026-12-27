@@ -1,13 +1,12 @@
 /**
  * Slot lifecycle on a macOS cluster node (`platform: 'darwin'`). Same return
  * contract as remote-slot's Docker lifecycle, but nothing here touches Docker:
- * the slot kernel and its telemetry sidecar are launchd services of the node's
+ * the slot kernel runs as a launchd service of the node's
  * SSH user, driven with `launchctl` over the node's SSH link.
  *
  * Node layout (SSH user's HOME, no sudo):
- *   <root>/native/<digest>/{kin-kernel,cli-node,cc-node,kin-worker}   payload, shared
+ *   <root>/native/<digest>/{kin-kernel,cli-node}   payload, shared
  *   <root>/vms/<id>/cli-home      HOME of the slot processes
- *   <root>/vms/<id>/claude        CLAUDE_CONFIG_DIR (credentials, settings)
  *   <root>/vms/<id>/run           kernel.json, worker.json, token, kernel/worker sockets
  *   <root>/vms/<id>/{logs,tmp}    service logs, TMPDIR
  *   <root>/vms/<id>/launchd       the two service plists
@@ -31,9 +30,9 @@ import { resolveKernelDataplane } from '../vm/slot-engine.mjs'
 import { isCodexVm } from '../vm/vm-kind.mjs'
 import { displayName, normalizeTimezone, STANDARD_LOCALE, writeWorkerFiles } from '../vm/vm-runtime.mjs'
 import { describeNativePayload, ensureNativePayload, remoteNativePayloadDir } from './native-payload.mjs'
-import { clusterManager, nodeSession, placementProjectRoot, remoteSlotDir, vmNodeId } from './placement.mjs'
+import { clusterManager, nodeSession, remoteSlotDir, vmNodeId } from './placement.mjs'
 import { openSftp, readRemoteFileNoFollow, runRemote, shellQuote, writeRemoteFile } from './remote-fs.mjs'
-import { pushSlotFiles, reconcileSlotCredentials, removeRemoteSlotDir } from './remote-slot-files.mjs'
+import { pushSlotFiles, removeRemoteSlotDir } from './remote-slot-files.mjs'
 import { ClusterError, execCollect } from './ssh-link.mjs'
 
 // sockaddr_un.sun_path is 104 bytes on macOS, including the terminating NUL.
@@ -62,7 +61,6 @@ export function nativeSlotPaths(root, vmId, digest) {
   return {
     dir,
     home: `${dir}/cli-home`,
-    claude: `${dir}/claude`,
     run: `${dir}/run`,
     logs: `${dir}/logs`,
     tmp: `${dir}/tmp`,
@@ -76,9 +74,6 @@ export function nativeUnsupported(vm, routing) {
   const no = (code, error) => ({ ok: false, code, error })
   if (isCodexVm(vm)) return no('native_codex_unsupported', 'macOS 原生节点暂不支持 Codex 槽位')
   
-  if (resolveKernelDataplane(vm, routing || {}) === 'crag' || vm?.dataplane === 'crag') {
-    return no('native_crag_unsupported', 'crag 数据面暂不支持 macOS 原生节点')
-  }
   if (!isLocalEgressProxy(vm?.proxy)) {
     return no('native_proxy_unsupported', 'macOS 原生节点目前只支持本机网络出口，请解除 SOCKS5 代理绑定')
   }
@@ -120,7 +115,6 @@ export function renderPlist(dict) {
 function slotEnv(vm, p) {
   return {
     HOME: p.home,
-    CLAUDE_CONFIG_DIR: p.claude,
     TMPDIR: `${p.tmp}/`,
     TZ: vm.timezone,
     LANG: vm.locale,
@@ -131,7 +125,7 @@ function slotEnv(vm, p) {
   }
 }
 
-/** The two launchd jobs of a slot: `{ kernel, telemetry }`, each `{ label, path, body }`. */
+/** The kernel launchd job: `{ label, path, body }`. */
 export function nativeServicePlists(vm, p) {
   const labels = nativeLabels(vm.id)
   const env = slotEnv(vm, p)
@@ -149,25 +143,8 @@ export function nativeServicePlists(vm, p) {
     StandardOutPath: `${p.logs}/kernel.log`,
     StandardErrorPath: `${p.logs}/kernel.log`,
   }
-  const telemetry = {
-    Label: labels.telemetry,
-    ProgramArguments: [`${p.payload}/kin-worker`, 'telemetry', '--config', `${p.run}/worker.json`],
-    ...common,
-    RunAtLoad: true,
-    // A clean exit (telemetry disabled, 4xx) stays down until the next start, like the docker exec sidecar.
-    KeepAlive: { SuccessfulExit: false },
-    ThrottleInterval: 60,
-    ExitTimeOut: 5,
-    StandardOutPath: `${p.logs}/telemetry.log`,
-    StandardErrorPath: `${p.logs}/telemetry.log`,
-  }
   return {
     kernel: { label: labels.kernel, path: `${p.launchd}/${labels.kernel}.plist`, body: renderPlist(kernel) },
-    telemetry: {
-      label: labels.telemetry,
-      path: `${p.launchd}/${labels.telemetry}.plist`,
-      body: renderPlist(telemetry),
-    },
   }
 }
 
@@ -288,9 +265,9 @@ async function publishPlists(session, plists) {
 }
 
 async function prepareSlotTree(session, p) {
-  const dirs = [p.dir, p.home, p.claude, p.run, p.logs, p.tmp, p.launchd].map(shellQuote).join(' ')
+  const dirs = [p.dir, p.home, p.run, p.logs, p.tmp, p.launchd].map(shellQuote).join(' ')
   // launchd appends forever: keep the newest 1 MiB of a log that grew past 8 MiB.
-  const rotate = ['kernel.log', 'telemetry.log']
+  const rotate = ['kernel.log']
     .map((name) => {
       const f = shellQuote(`${p.logs}/${name}`)
       return `if [ -f ${f} ] && [ $(wc -c < ${f}) -gt ${LOG_ROTATE_BYTES} ]; then tail -c ${LOG_KEEP_BYTES} ${f} > ${f}.tmp && mv ${f}.tmp ${f}; fi`
@@ -354,23 +331,6 @@ function applyNativeRuntime(vm, { nodeId, session, p, digest, domain, relays, sl
   }
 }
 
-/** The sidecar job runs only while worker.json enables telemetry (the panel switch); off means not loaded. */
-function telemetryEnabled(slotDir) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(slotDir, 'run', 'worker.json'), 'utf8')).telemetry?.enabled === true
-  } catch {
-    return false
-  }
-}
-
-async function applyTelemetry(c, { restart }) {
-  if (!telemetryEnabled(c.slotDir)) {
-    const status = await nativeServiceStatus(c.session, c.domain, c.plists.telemetry.label)
-    if (status.state !== 'missing') await bootout(c.session, c.domain, c.plists.telemetry.label)
-    return 'disabled'
-  }
-  return applyService(c.session, c.domain, c.plists.telemetry, { changed: c.changed.telemetry, restart })
-}
 
 async function configureSlot(vm, projectRoot, routing) {
   const blocked = nativeUnsupported(vm, routing)
@@ -389,7 +349,6 @@ async function configureSlot(vm, projectRoot, routing) {
   writeWorkerFiles(vm, projectRoot, { transparent: true, routing })
   ensureGuestMachineIdFile(projectRoot, vm)
   await pushSlotFiles(vm, slotDir, ['run', 'seed'], session)
-  await reconcileSlotCredentials(vm, slotDir, session)
   const plists = nativeServicePlists(vm, p)
   const changed = await publishPlists(session, plists)
   return { nodeId, session, p, digest: payload.digest, domain, relays, slotDir, plists, changed }
@@ -405,7 +364,6 @@ export async function startNativeSlot(vm, projectRoot, { recreate = false, routi
       changed: c.changed.kernel,
       restart: recreate,
     })
-    await applyTelemetry(c, { restart: recreate })
     const kernel = await nativeServiceStatus(c.session, c.domain, c.plists.kernel.label)
     applyNativeRuntime(vm, { ...c, kernel })
     const action = kernelAction === 'unchanged' ? 'already-running' : before.state === 'missing' ? 'created' : 'started'
@@ -422,7 +380,6 @@ export async function reloadNativeSlot(vm, projectRoot, { routing } = {}) {
     if (c.fail) return c.fail
     const before = await nativeServiceStatus(c.session, c.domain, c.plists.kernel.label)
     await applyService(c.session, c.domain, c.plists.kernel, { changed: c.changed.kernel, restart: true })
-    await applyTelemetry(c, { restart: true })
     const kernel = await nativeServiceStatus(c.session, c.domain, c.plists.kernel.label)
     applyNativeRuntime(vm, { ...c, kernel })
     return { ok: true, action: before.state === 'running' ? 'reloaded' : 'started', runtime: vm.runtime }
@@ -526,42 +483,6 @@ export async function restartNativeKernel(vm, projectRoot, { routing } = {}) {
     return { ok: true, action: 'restarted' }
   } catch (err) {
     return failure(err)
-  }
-}
-
-/** true / false, or null when the node cannot be asked. */
-export async function nativeTelemetryRunning(vm) {
-  try {
-    const session = await nativeSession(vm)
-    const domain = await launchdDomain(session)
-    const status = await nativeServiceStatus(session, domain, nativeLabels(vm.id).telemetry)
-    return status.state === 'running'
-  } catch {
-    return null
-  }
-}
-
-/** Telemetry switch: enabled bounces (or loads) the sidecar job, disabled boots it out. */
-export async function restartNativeTelemetry(vm, { enabled } = {}) {
-  try {
-    const session = await nativeSession(vm)
-    const domain = await launchdDomain(session)
-    const labels = nativeLabels(vm.id)
-    if (enabled !== true) {
-      await bootout(session, domain, labels.telemetry)
-      return { ok: true, action: 'stopped' }
-    }
-    // Same as a Docker node: the sidecar reads worker.json, so publish the current one first.
-    const projectRoot = placementProjectRoot()
-    if (projectRoot) await pushSlotFiles(vm, path.join(projectRoot, 'vms', vm.id), ['run', 'seed'], session)
-    const svc = {
-      label: labels.telemetry,
-      path: `${remoteSlotDir(session.host, vm.id)}/launchd/${labels.telemetry}.plist`,
-    }
-    await applyService(session, domain, svc, { changed: false, restart: true })
-    return { ok: true, action: 'restarted' }
-  } catch (err) {
-    return failure(err, 'service_update_failed')
   }
 }
 

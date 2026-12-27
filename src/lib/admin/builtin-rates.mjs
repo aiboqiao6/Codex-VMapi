@@ -1,24 +1,10 @@
 /**
  * Official list-price snapshot (USD / 1M tokens), keyed by full canonical model id.
- * Anthropic cache: 5m = 1.25× input, 1h = 2× input unless a published read/write differs.
  * OpenAI cache_5m = published cache_write (0 if none); cache_1h = cache_5m.
  */
 export const BUILTIN_SOURCE = 'builtin-2026-10-14'
 
-const WEB_SEARCH = 0.01
 const OPENAI_LONG = 272_000
-
-function claude(input, output, cache_read, cache_5m, cache_1h, extra = {}) {
-  return {
-    input,
-    output,
-    cache_read,
-    cache_5m,
-    cache_1h,
-    per_call: { web_search: WEB_SEARCH },
-    ...extra,
-  }
-}
 
 function tokenPrice(input, output, cache_read, cache_5m, cache_1h) {
   return { input, output, cache_read, cache_5m, cache_1h }
@@ -58,41 +44,6 @@ function openaiFrom(std, extra = {}) {
   }
   if (Object.keys(modes).length) base.modes = modes
   return base
-}
-
-const ANTHROPIC = {
-  'claude-fable-5': claude(10, 50, 1, 12.5, 20),
-  'claude-fable-5-1': claude(10, 50, 0.25, 12.5, 20),
-  'claude-mythos-5': claude(10, 50, 1, 12.5, 20),
-  'claude-mythos-5-1': claude(10, 50, 0.25, 12.5, 20),
-  'claude-opus-5-5': claude(4, 20, 0.2, 5, 8, {
-    modes: { fast: tokenPrice(8, 40, 0.4, 10, 16) },
-  }),
-  'claude-opus-5': claude(5, 25, 0.5, 6.25, 10, {
-    modes: { fast: tokenPrice(10, 50, 1, 12.5, 20) },
-  }),
-  'claude-opus-4-8': claude(5, 25, 0.5, 6.25, 10, {
-    modes: { fast: tokenPrice(10, 50, 1, 12.5, 20) },
-  }),
-  'claude-opus-4-7': claude(5, 25, 0.5, 6.25, 10),
-  'claude-opus-4-6': claude(5, 25, 0.5, 6.25, 10),
-  'claude-opus-4-5': claude(5, 25, 0.5, 6.25, 10),
-  'claude-opus-4-1': claude(15, 75, 1.5, 18.75, 30),
-  'claude-opus-4': claude(15, 75, 1.5, 18.75, 30),
-  'claude-3-opus': claude(15, 75, 1.5, 18.75, 30),
-  'claude-sonnet-5-5': claude(2, 10, 0.1, 2.5, 4),
-  'claude-sonnet-5': claude(2, 10, 0.2, 2.5, 4),
-  'claude-sonnet-4-6': claude(3, 15, 0.3, 3.75, 6),
-  'claude-sonnet-4-5': claude(3, 15, 0.3, 3.75, 6),
-  'claude-sonnet-4': claude(3, 15, 0.3, 3.75, 6),
-  'claude-3-7-sonnet': claude(3, 15, 0.3, 3.75, 6),
-  'claude-3-5-sonnet': claude(3, 15, 0.3, 3.75, 6),
-  'claude-haiku-5-5': claude(0.1, 0.5, 0.01, 0.125, 0.2, {
-    tiers: [{ above: 100_000, input: 0.5, output: 2.5, cache_read: 0.05, cache_5m: 0.625, cache_1h: 1 }],
-  }),
-  'claude-haiku-4-5': claude(1, 5, 0.1, 1.25, 2),
-  'claude-3-5-haiku': claude(0.8, 4, 0.08, 1, 1.6),
-  'claude-3-haiku': claude(0.25, 1.25, 0.03, 0.3, 0.5),
 }
 
 // GPT Image 2.5 (developers.openai.com/api/docs/pricing; codex-proxy-rs verified 2026-09-09):
@@ -283,17 +234,6 @@ const OPENAI = {
 
 /** Dated / legacy / family ids → canonical priced id. OpenAI: verified snapshot aliases only. */
 export const BUILTIN_ALIASES = {
-  fable: 'claude-fable-5',
-  mythos: 'claude-mythos-5',
-  opus: 'claude-opus-5',
-  sonnet: 'claude-sonnet-5-5',
-  haiku: 'claude-haiku-4-5-20251001',
-  'claude-fable-5.1': 'claude-fable-5-1',
-  'claude-mythos-5.1': 'claude-mythos-5-1',
-  'claude-opus-5.5': 'claude-opus-5-5',
-  'claude-sonnet-5.5': 'claude-sonnet-5-5',
-  'claude-haiku-5.5': 'claude-haiku-5-5',
-  'claude-haiku-3-5': 'claude-3-5-haiku',
   'gpt-3.5-turbo-0125': 'gpt-3.5-turbo',
   'gpt-4-0314': 'gpt-4',
   'gpt-4-0613': 'gpt-4',
@@ -329,10 +269,9 @@ export const BUILTIN_ALIASES = {
   'o4-mini-2025-04-16': 'o4-mini',
 }
 
-export const BUILTIN_RATES = { anthropic: ANTHROPIC, openai: OPENAI }
+export const BUILTIN_RATES = { openai: OPENAI }
 
 export function builtinOf(id) {
-  if (ANTHROPIC[id]) return { platform: 'anthropic', id, price: ANTHROPIC[id] }
   if (OPENAI[id]) return { platform: 'openai', id, price: OPENAI[id] }
   return null
 }

@@ -13,11 +13,6 @@ import {
 } from '@/components/ui/select'
 import { TabsContent } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  DATAPLANE_HINT,
-  HOP_TRANSPORT_LABEL,
-  dataplaneLabel,
-} from '@/features/vm/dataplane-contract'
 import { TestChatResultCard } from '@/features/vm/test-chat-result-card'
 import type { TestChatResult } from '@/features/vm/test-chat-types'
 import { AccountTestPolicy } from './account-test-policy'
@@ -33,7 +28,6 @@ type VmTestTabProps = {
   onFailurePolicyChange?: (value: string) => void
   credType: CredType
   isCodex?: boolean
-  dataplane?: string | null
   result: TestChatResult | null
   running: boolean
   modelsRefreshing: boolean
@@ -77,7 +71,6 @@ export function VmTestPanel(props: VmTestTabProps & { className?: string }) {
     reasoningEffort,
     credType,
     isCodex = false,
-    dataplane,
     result,
     running,
     modelsRefreshing,
@@ -193,15 +186,6 @@ export function VmTestPanel(props: VmTestTabProps & { className?: string }) {
                 : `${isCodex ? 'GPT OAuth' : credTypeLabel(credType)} · 正常请求，占用账号并发并计入用量`}
             </p>
           </div>
-          {isCodex ? null : (
-            <div className='space-y-1'>
-              <Label>内核</Label>
-              <p className='text-xs text-muted-foreground'>
-                {HOP_TRANSPORT_LABEL} · {dataplaneLabel(dataplane)}。
-                {DATAPLANE_HINT}
-              </p>
-            </div>
-          )}
           <div className='flex gap-2'>
             <Button onClick={onTest} disabled={running} loading={running}>
               开始测试

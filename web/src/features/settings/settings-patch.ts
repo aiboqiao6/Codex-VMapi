@@ -1,3 +1,5 @@
+import { protectionNumbers, protectionSwitches } from './protection-values'
+
 type Block = Record<string, unknown>
 type Shape = { [key: string]: true | Shape }
 const editable: Shape = {
@@ -9,7 +11,18 @@ const editable: Shape = {
     clients: { official_codex: true, openai_compatible: true },
     protocols: { 'openai.responses': { enabled: true, mode: true } },
     convert: { chat_to_codex: true, completions_to_codex: true },
-    quota: true,
+    quota: {
+      limit_5h: true,
+      limit_7d: true,
+      max_concurrency: true,
+      max_rpm: true,
+      max_sessions: true,
+      ...Object.fromEntries(
+        [...Object.keys(protectionNumbers), ...protectionSwitches].map(
+          (key) => [key, true]
+        )
+      ),
+    },
     account_testing: {
       enabled: true,
       prompt: true,
@@ -89,6 +102,8 @@ export function settingsPatch(
 /** Keep invalid draft numbers out of JSON (NaN would silently become null). */
 export function settingsValidation(draft: Block): string | undefined {
   const rules: [string, number, number, boolean?][] = [
+    ['codex.quota.limit_5h', 0.3, 0.95, true],
+    ['codex.quota.limit_7d', 0.3, 1, true],
     ['console.account_refresh_seconds', 0, 120],
     ['providers.request_timeout_seconds', 5, 1800],
     ['providers.test_timeout_seconds', 5, 600],
@@ -124,6 +139,22 @@ export function settingsValidation(draft: Block): string | undefined {
       value > max
     )
       return `数值须在 ${min}–${max} 之间${decimal ? '' : '，并填写整数'}`
+  }
+  const quota = object(object(draft.codex).quota)
+  for (const key of protectionSwitches) {
+    if (key in quota && typeof quota[key] !== 'boolean')
+      return '额度保护开关无效'
+  }
+  for (const [key, [label, min, max]] of Object.entries(protectionNumbers)) {
+    const value = quota[key]
+    if (
+      key in quota &&
+      (typeof value !== 'number' ||
+        !Number.isInteger(value) ||
+        value < min ||
+        value > max)
+    )
+      return `${label}须填写 ${min}–${max} 之间的整数`
   }
   const logging = object(draft.logging)
   if (Number(logging.debug_retain_days) > Number(logging.retain_days))

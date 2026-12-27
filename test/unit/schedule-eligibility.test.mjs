@@ -3,24 +3,22 @@ import assert from 'node:assert/strict'
 import {
   evaluateCredentialEligibility,
   evaluateProxySync,
-  evaluateSlotGate,
   slotHasBoundProxy,
   credPanelUnavailable,
-  shouldMarkMissingRefresh,
   isCredentialRuntimeBlocked,
   isGrantRevoked,
   isLiveDiskGrant,
   isLeftoverGrantRevokeRuntime,
 } from '../../src/lib/pool/schedule-eligibility.mjs'
 
-function vm(claude = {}) {
+function vm(codex = {}) {
   return {
-    id: 'vm-01',
+    id: 'vm-01', platform: 'openai',
     status: 'running',
     schedulable: true,
     proxy_cli_enabled: true,
     proxy: { url: 'socks5h://127.0.0.1:1080' },
-    claude,
+    codex,
   }
 }
 test('console API key without expiry is eligible', () => {
@@ -326,19 +324,16 @@ test('local egress stays schedulable when the worker proxy url is empty', () => 
   assert.equal(evaluateProxySync({ vm: v, workerProxyEndpoint: '' }).ok, true)
 })
 
-test('paused slot without SOCKS is proxy_required even if pin would skip unschedulable', () => {
+test('paused slot without SOCKS has no bound proxy', () => {
   const paused = {
-    id: 'vm-01',
+    id: 'vm-01', platform: 'openai',
     status: 'paused',
     schedulable: false,
     schedule_disabled_reason: 'proxy_required',
     proxy_cli_enabled: true,
     proxy: {},
-    claude: { has_access: true, has_refresh: true },
+    codex: { has_access: true, has_refresh: true },
   }
-  const gate = evaluateSlotGate(paused)
-  assert.equal(gate.ok, false)
-  assert.equal(gate.reason, 'vm_unschedulable')
   assert.equal(slotHasBoundProxy(paused), false)
   assert.equal(
     slotHasBoundProxy({
@@ -349,12 +344,6 @@ test('paused slot without SOCKS is proxy_required even if pin would skip unsched
   )
 })
 
-test('shouldMarkMissingRefresh ignores stripped presence flags', () => {
-  assert.equal(shouldMarkMissingRefresh({ claude: { has_refresh: true } }), false)
-  assert.equal(shouldMarkMissingRefresh({ claude: { refresh_token: 'rt' } }), false)
-  assert.equal(shouldMarkMissingRefresh({ claude: { has_access: true } }), true)
-  assert.equal(shouldMarkMissingRefresh({ claude: {} }), true)
-})
 
 test('test-chat last_probe revoked is not a dead grant', () => {
   assert.equal(

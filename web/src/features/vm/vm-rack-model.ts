@@ -4,7 +4,6 @@ import { usedPctOf } from '@/lib/format'
 import { vmHasQuotaWindow, windowProbed } from '@/lib/pool-quota'
 import { accountCooldownTone, fleetGroup, poolStatus, type FleetGroup } from '@/lib/vm-status'
 import { vmCostLedger, type VmLedgerRow } from '@/lib/vm-usage'
-import { fableRow } from '@/features/vm/usage-meter'
 
 export type VmZone =
   | 'pool'
@@ -48,7 +47,7 @@ export const ZONES: readonly ZoneDef[] = [
   {
     key: 'protection',
     label: '账号保护冷却',
-    hint: '新登录或重新登录后保护三小时。5h 用量达 70% 时，重置后冷却整个下一窗口',
+    hint: '登录后或 5 小时额度重置后暂停调度。可在设置 → 额度保护中调整。',
     tone: 'protection',
     color: 'var(--status-protection-solid)',
   },
@@ -147,23 +146,21 @@ export function zoneCounts(vms: Vm[], now = Date.now()): Record<VmZone, number> 
 
 // ---------- 单台额度窗口 ----------
 
-export type WindowKey = '5h' | '7d' | 'fable'
+export type WindowKey = '5h' | '7d'
 
 /** 只描述额度占用；费用与 token 走 `vmCostLedger`，两处不重复。 */
 export type WindowReadout = {
   key: WindowKey
   label: string
-  /** null = 未探测（或无凭证）；note 非空时也为 null（Fable 拒 / 满）。 */
   pct: number | null
   note: string | null
   reset: unknown
 }
 
-/** 5H → 7D → Fable。Fable 只在 Max 且有读数或明确态时出现。 */
 export function vmWindows(vm: Vm): WindowReadout[] {
   const probed = (w: '5h' | '7d') =>
     vm.has_token && windowProbed(vm, w) ? usedPctOf(vm, w) : null
-  const windows: WindowReadout[] = [
+  return [
     {
       key: '5h',
       label: '5H',
@@ -179,17 +176,6 @@ export function vmWindows(vm: Vm): WindowReadout[] {
       reset: vm.reset_7d,
     },
   ]
-  const fable = fableRow(vm)
-  if (fable) {
-    windows.push({
-      key: 'fable',
-      label: 'Fable',
-      pct: fable.kind === 'bar' ? fable.pct : null,
-      note: fable.kind === 'note' ? fable.text : null,
-      reset: vm.reset_7d_oi,
-    })
-  }
-  return windows
 }
 
 /**

@@ -71,7 +71,6 @@ export function shouldHideOutputRate(
 }
 
 const NON_BILLING_ENDPOINTS: Record<string, true> = {
-  '/v1/messages/count_tokens': true,
   '/v1/responses/compact': true,
 }
 

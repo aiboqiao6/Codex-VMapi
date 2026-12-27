@@ -13,7 +13,8 @@ import {
   normalizeAccountTesting,
   reauthorizationProtectionUntil,
 } from '../pool/account-health-policy.mjs'
-import { ACCOUNT_PROTECTION_MS } from '../pool/resident-account-policy.mjs'
+import { readRoutingConfigFile } from '../core/config.mjs'
+import { normalizeOpenAIQuotaPolicy } from '../pool/openai-quota-policy.mjs'
 
 const events = new EventEmitter()
 
@@ -22,16 +23,25 @@ export function clearAccountLoginGuard(projectRoot, vmId) {
   const vm = getVm(projectRoot, vmId)
   const previous = accountHealthOf(vm)
   if (previous?.status !== 'login_required') return
+  // Login completion can originate outside the panel. Pin this review to the policy at login.
+  let policy
+  try {
+    policy = readRoutingConfigFile(projectRoot)?.codex?.quota
+  } catch (error) {
+    if (error.cause?.code !== 'ENOENT') console.warn('[account-health] using default login protection', { vmId, code: error.cause?.code || error.name })
+  }
+  const quota = normalizeOpenAIQuotaPolicy(policy)
+  const delay = quota.login_protection_enabled ? quota.login_protection_minutes * 60_000 : 0
   const now = Date.now()
   patchVmRecord(projectRoot, vmId, {
     account_health: {
       status: 'testing',
       trigger: 'reauthorization',
       model: previous.model || '',
-      reason: '授权已恢复，保护冷却三小时后进行鹈鹕复测',
+      reason: delay ? `授权已恢复，保护冷却 ${quota.login_protection_minutes} 分钟后进行鹈鹕复测` : '授权已恢复，等待鹈鹕复测',
       revision: randomUUID(),
       updated_at: new Date(now).toISOString(),
-      next_test_at: new Date(now + ACCOUNT_PROTECTION_MS).toISOString(),
+      next_test_at: new Date(now + delay).toISOString(),
     },
   })
   clearEmergencyAccountGuard(vmId)
@@ -43,7 +53,7 @@ export function requestAccountReview(projectRoot, vmId, result, { routing = {}, 
   const config = normalizeAccountTesting(routing.codex?.account_testing)
   if (
     !vm ||
-    (!isCodexVm(vm) && vm.claude_backend !== 'original_cli') ||
+    !isCodexVm(vm) ||
     !result?.ok ||
     !config.enabled ||
     vm.maintenance || vm.account_testing_enabled === false ||
@@ -240,10 +250,7 @@ export class AccountHealthMonitor {
       return
     this.running.add(vmId)
     const revision = previous.revision
-    // The shared testing settings contain a GPT model; Claude keeps its own triggering model.
-    const testModel = !isCodexVm(vm) && vm.claude_backend === 'original_cli'
-      ? (/^claude-/i.test(previous.model || '') ? previous.model : '')
-      : config.model || previous.model
+    const testModel = config.model || previous.model
     const started = this.now()
     let testResult
     let review = null

@@ -7,7 +7,6 @@ import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { importErrorMessage } from '@/lib/import-errors'
 import { cn } from '@/lib/utils'
-import { isCodexVm } from '@/lib/vm-kind'
 import { Button } from '@/components/ui/button'
 import { ChoiceTiles, Segmented } from '@/components/choice-tiles'
 import { PlatformChip } from '@/components/platform-chip'
@@ -614,11 +613,7 @@ export function OnboardFlow({ compact = false }: { compact?: boolean }) {
           n={3}
           step={step}
           done={!!pinned || !!current?.has_token}
-          title={
-            !current || isCodexVm(current)
-              ? '登录 GPT 账号'
-              : '登录 Claude 账号'
-          }
+          title='登录 GPT 账号'
           lead={
             !current || !hasProxy
               ? '绑定出口后，可登录或导入 auth.json / CPA JSON。'

@@ -6,11 +6,8 @@ import {
   createChatSseState,
   normalizeCodexResponsesInput,
   responsesSseToChatChunk,
-  responsesSseToAnthropicEvents,
-  createAnthropicSseState,
   createResponsesSseEventNamer,
   assembleCodexBodyFromSse,
-  codexBodyToAnthropicMessage,
   stripCodexIdentity,
   toCodexResponses,
 } from '../../src/lib/protocol/codex-convert.mjs'
@@ -160,7 +157,7 @@ test('Codex hop drops max_output_tokens and keeps reasoning effort', () => {
   assert.equal(converted.body.reasoning.effort, 'high')
 })
 
-test('anthropic convert stays off by default', () => {
+test('retired conversion remains unavailable', () => {
   const rejected = toCodexResponses(
     'anthropic.messages',
     { model: 'gpt-5.4', messages: [{ role: 'user', content: 'x' }] },
@@ -172,7 +169,7 @@ test('anthropic convert stays off by default', () => {
     { model: 'gpt-5.4', messages: [{ role: 'user', content: 'x' }] },
     { anthropic_to_codex: true },
   )
-  assert.equal(allowed.ok, true)
+  assert.equal(allowed.ok, false)
 })
 
 test('responses SSE maps to chat chunks', () => {
@@ -217,44 +214,14 @@ test('function-call SSE maps to chat tool_calls', () => {
   assert.doesNotMatch(reason, /"content"/)
 })
 
-test('responses SSE maps to Anthropic message events', () => {
-  const state = createAnthropicSseState()
-  const start = responsesSseToAnthropicEvents('data: {"type":"response.output_text.delta","delta":"Hi"}', state)
-  assert.match(start, /event: message_start/)
-  assert.match(start, /text_delta/)
-  assert.match(start, /Hi/)
-  const done = responsesSseToAnthropicEvents(
-    'data: {"type":"response.completed","response":{"usage":{"output_tokens":3}}}',
-    state,
-  )
-  assert.match(done, /event: message_stop/)
-  assert.match(done, /end_turn/)
-})
-
-test('Codex JSON body maps to Anthropic message', () => {
-  const msg = codexBodyToAnthropicMessage(
-    {
-      id: 'resp_1',
-      model: 'gpt-6-astra',
-      output: [{ content: [{ type: 'output_text', text: 'hello' }] }],
-      usage: { input_tokens: 4, output_tokens: 2 },
-    },
-    'gpt-6-astra',
-  )
-  assert.equal(msg.type, 'message')
-  assert.equal(msg.content[0].text, 'hello')
-  assert.equal(msg.usage.output_tokens, 2)
-})
-
-test('assembles Codex SSE chunks into Anthropic text', () => {
+test('assembles Codex SSE text and usage', () => {
   const assembled = assembleCodexBodyFromSse([
     'data: {"type":"response.output_text.delta","delta":"Hel"}',
     'data: {"type":"response.output_text.delta","delta":"lo"}',
     'data: {"type":"response.completed","response":{"usage":{"output_tokens":2}}}',
   ])
-  const msg = codexBodyToAnthropicMessage(assembled, 'gpt-6-astra')
-  assert.equal(msg.content[0].text, 'Hello')
-  assert.equal(msg.usage.output_tokens, 2)
+  assert.equal(assembled.output[0].content[0].text, 'Hello')
+  assert.equal(assembled.usage.output_tokens, 2)
 })
 
 test('kernel Responses frames are re-emitted under their payload type', () => {
@@ -359,17 +326,6 @@ test('done only appends missing suffix and rejects a conflicting streamed prefix
   )
 })
 
-test('non-stream Anthropic conversion accepts object arguments and rejects non-object JSON', () => {
-  const call = { type: 'function_call', call_id: 'call_a', name: 'edit' }
-  const ok = codexBodyToAnthropicMessage({ output: [{ ...call, arguments: { path: 'a.txt' } }] })
-  assert.deepEqual(ok.content[0].input, { path: 'a.txt' })
-  for (const bad of ['{"path":', '[1]', '"text"']) {
-    assert.throws(() => codexBodyToAnthropicMessage({ output: [{ ...call, arguments: bad }] }), {
-      code: 'tool_arguments_invalid',
-    })
-  }
-})
-
 test('completed snapshots recover unregistered function and custom calls in every output shape', () => {
   const output = [
     { type: 'function_call', call_id: 'call_a', id: 'fc_a', name: 'edit', arguments: '{"path":"a.txt"}' },
@@ -383,30 +339,6 @@ test('completed snapshots recover unregistered function and custom calls in ever
   assert.equal(calls.find((call) => call.index === 1 && !call.type).function.arguments, output[1].input)
   const assembled = assembleCodexBodyFromSse([completed])
   assert.deepEqual(assembled.output, output)
-  const message = codexBodyToAnthropicMessage(assembled)
-  assert.equal(message.stop_reason, 'tool_use')
-  assert.deepEqual(
-    message.content.map((block) => block.input),
-    [{ path: 'a.txt' }, { input: output[1].input }],
-  )
-  const anthropic = responsesSseToAnthropicEvents(completed, createAnthropicSseState())
-  const frames = anthropic
-    .split('\n')
-    .filter((line) => line.startsWith('data: '))
-    .map((line) => JSON.parse(line.slice(6)))
-  assert.deepEqual(
-    frames.filter((frame) => frame.type === 'content_block_start').map((frame) => frame.content_block.type),
-    ['tool_use', 'tool_use'],
-  )
-  for (let index = 0; index < 2; index++) {
-    const args = frames
-      .filter((frame) => frame.index === index && frame.delta?.type === 'input_json_delta')
-      .map((frame) => frame.delta.partial_json)
-      .join('')
-    assert.deepEqual(JSON.parse(args), message.content[index].input)
-    assert.equal(frames.filter((frame) => frame.type === 'content_block_stop' && frame.index === index).length, 1)
-  }
-  assert.equal(frames.find((frame) => frame.type === 'message_delta').delta.stop_reason, 'tool_use')
 })
 
 test('compatibility requests preserve Fast service across conversion',()=>{

@@ -14,24 +14,16 @@ import {
   rustKernelBusy,
 } from './rust-kernel-client.mjs'
 import { maxRequestBytes, streamIdleTimeoutMs } from '../core/config.mjs'
-import { profileForPreset } from '../identity/official-profiles.mjs'
 import { cacheTtlFromRouting, normalizeCacheTtl } from '../protocol/cache-ttl.mjs'
-import { setVmSchedulable, listVms, getVm } from '../vm/vm-registry.mjs'
-import { isCodexVm } from '../vm/vm-kind.mjs'
+import { setVmSchedulable, getVm } from '../vm/vm-registry.mjs'
 import { runtimeKind } from '../vm/runtime-kind.mjs'
 import { slotExecArgv } from '../vm/slot-exec.mjs'
 import {
-  CONTAINER_CLI_NODE_BIN,
   KERNEL_NATIVE_SLOT_COUNT,
   normalizeSessionIdleTtlSeconds,
-  resolveCliSystemLayout,
   resolveKernelDataplane,
-  resolveSlotPersonaPreset,
 } from '../vm/slot-engine.mjs'
 import {
-  ensureOfficialCredentialLink,
-  ensureSlotSubscriptionType,
-  slotUidGidFromHomeDir,
   chownSlotRuntimeFile,
   replaceSlotOwnedFile,
 } from '../oauth/oauth-credentials.mjs'
@@ -61,7 +53,6 @@ function slotRunner(exec, run) {
 }
 const CONTAINER_KERNEL_BIN = '/home/kincli/.kin/kin-kernel'
 const CONTAINER_KERNEL_CONFIG = '/run/kin/kernel.json'
-export const CONTAINER_CLAUDE_BIN = CONTAINER_CLI_NODE_BIN
 
 export const WRAP_SLOT_MIN = 1
 export const WRAP_SLOT_MAX = KERNEL_NATIVE_SLOT_COUNT
@@ -107,15 +98,6 @@ export function readExistingKernelConfig(configPath) {
   }
 }
 
-/** crag and cc run cc-node. Restarting that slot SIGKILLs the worker. */
-export function dataplaneUsesCcNode(exec) {
-  const configPath = rustKernelPaths(exec).configPath
-  if (!configPath) return false
-  const plane = String(readExistingKernelConfig(configPath).dataplane || '')
-    .trim()
-    .toLowerCase()
-  return plane === 'crag' || plane === 'cc' || plane === 'cc-node'
-}
 function projectRootFromExec(exec = {}) {
   if (exec?.projectRoot) return exec.projectRoot
   const home = String(exec?.homeDir || '')
@@ -470,7 +452,6 @@ export function scheduleWrapRecycle(
 ) {
   const id = wrapVmId(exec)
   if (!id) return { ok: false, skipped: true, reason: 'missing_vm' }
-  if (dataplaneUsesCcNode(exec)) return { ok: true, skipped: true, reason: 'cc_node' }
   const prev = wrapRecycleAt.get(id)
   if (prev != null && now - prev < cooldownMs) return { ok: true, skipped: true, reason: 'cooldown' }
   wrapRecycleAt.set(id, now)
@@ -525,19 +506,6 @@ async function startNativeKernel(exec, { timeoutMs, control, host }) {
 }
 
 async function startRustKernel(exec, { timeoutMs, control, runDockerExec, force = false }) {
-  // New unified environments are owned by their supervisor. A request must
-  // never restart their container, browser or sibling sessions.
-  if (exec?.vm?.claude_backend === 'original_cli') {
-    const health = await rustKernelHealth(exec, { timeoutMs: 800 })
-    return { ok: rustKernelReachable(health) || rustKernelBusy(health), health, reason: 'environment_supervised' }
-  }
-  if (exec?.homeDir) {
-    const ids = slotUidGidFromHomeDir(exec.homeDir)
-    ensureOfficialCredentialLink(exec.homeDir, ids || {})
-    try {
-      ensureSlotSubscriptionType(exec.homeDir, exec.vm?.claude?.account_tier || exec.vm?.account_tier)
-    } catch {}
-  }
   const paths = rustKernelPaths(exec)
   if (!paths.socketPath) return { ok: false, reason: 'socket_missing' }
   const existing = await rustKernelHealth(exec, { timeoutMs: 800 })
@@ -605,14 +573,6 @@ async function startRustKernel(exec, { timeoutMs, control, runDockerExec, force 
   const started = await waitForHealthOrExit(exec, { timeoutMs, container, runDockerExec, control })
   if (started?.ok) {
     started.reconcile = await reconcileCliHopRuntime(exec, { runDockerExec })
-    if (pid1Kernel) {
-      await runDockerExec(
-        execArgv(exec, ['/usr/local/bin/kin-worker', 'telemetry', '--config', '/run/kin/worker.json'], {
-          detach: true,
-        }),
-        { timeoutMs: 5000 },
-      )
-    }
   }
   return started
 }
@@ -649,12 +609,10 @@ export function writeKernelConfig(
 ) {
   if (!projectRoot || !vm?.id) return null
   const runDir = path.join(projectRoot, 'vms', vm.id, 'run')
-  const homeDir = path.join(projectRoot, 'vms', vm.id, 'cli-home')
   fs.mkdirSync(runDir, { recursive: true, mode: 0o700 })
   const socketPath = path.join(runDir, 'kernel.sock')
   const configPath = path.join(runDir, 'kernel.json')
   const tokenPath = path.join(runDir, 'internal.token')
-  const credentialPath = path.join(homeDir, '.claude', 'credentials.json')
   let previous = {}
   try {
     previous = JSON.parse(fs.readFileSync(configPath, 'utf8'))
@@ -669,7 +627,6 @@ export function writeKernelConfig(
   if (secret) replaceSlotOwnedFile(tokenPath, secret + '\n', vm)
   const testEndpoints = process.env.KIN_KERNEL_TEST_ENDPOINTS === '1'
   const dataplane = resolveKernelDataplane(vm, routing || {}) || 'wrap'
-  const envBin = String(process.env.KIN_CLAUDE_BIN || '').trim()
   // Callers pass partial vm snapshots (summaries, exec contexts); the vm json decides placement.
   const record = getVm(projectRoot, vm.id) || vm
   const host = slotHost(record)
@@ -682,8 +639,6 @@ export function writeKernelConfig(
     if (host.native) return null
     throw err
   }
-  const unifiedClaude = record.claude_backend === 'original_cli'
-  const claudeBin = unifiedClaude ? '/opt/claude/cli-node' : envBin || (dataplane === 'wrap' ? host.bins.cli : host.bins.cc)
   const tz = String(timezone || vm.timezone || previous.timezone || '').trim()
   const defaultCacheTtl = routing != null ? cacheTtlFromRouting(routing) : normalizeCacheTtl(previous.default_cache_ttl)
   const previousIdleSeconds = Number(previous.idle_timeout_seconds)
@@ -709,9 +664,8 @@ export function writeKernelConfig(
     socket_path: nodePaths
       ? `${nodePaths.run}/kernel.sock`
       : '/run/kin/kernel.sock',
-    credential_path: nodePaths ? `${nodePaths.claude}/credentials.json` : '/home/kincli/.claude/credentials.json',
-    proxy_url: unifiedClaude ? 'socks5h://127.0.0.1:18992' : '',
-    proxy_required: unifiedClaude,
+    proxy_url: '',
+    proxy_required: false,
     internal_token: secret,
     delivery_mode: 'realtime',
     refresh_skew_seconds: 300,
@@ -725,25 +679,15 @@ export function writeKernelConfig(
     runtime_kind: kind,
     test_endpoints: testEndpoints,
     provider: 'local_cli',
-    dataplane: unifiedClaude ? 'wrap' : dataplane,
-    claude_bin: claudeBin,
+    dataplane: dataplane,
     slots_per_worker: wrapSlotCount(vm, routing || {}),
-    persona_preset: resolveSlotPersonaPreset(vm, routing || {}),
-    system_layout: resolveCliSystemLayout(vm, routing || {}),
     // cli-node hot-reads this per job: UA, billing cc_version and CCH input follow the slot's profile.
-    cli_version: profileForPreset(resolveSlotPersonaPreset(vm, routing || {})).cliVersion,
     default_cache_ttl: defaultCacheTtl,
     cch_enabled: cchEnabled,
     auto_compact_window: autoCompactWindow,
   }
 
   if (tz) config.timezone = tz
-  if (testEndpoints) {
-    const anthropicBaseUrl = String(process.env.KIN_ANTHROPIC_BASE_URL || '').trim()
-    const oauthTokenUrl = String(process.env.KIN_OAUTH_TOKEN_URL || '').trim()
-    if (anthropicBaseUrl) config.anthropic_base_url = anthropicBaseUrl
-    if (oauthTokenUrl) config.oauth_token_url = oauthTokenUrl
-  }
   const changed = writeKernelJsonAtomically(configPath, config, vm)
   // kin-kernel hot-reloads kernel.json: the change must reach wherever the slot reads it.
   if (changed) host.queueSyncRun(record, path.join(projectRoot, 'vms', vm.id))
@@ -751,65 +695,10 @@ export function writeKernelConfig(
     runDir,
     socketPath,
     configPath,
-    credentialPath,
     tokenPath,
     provider: config.provider,
     changed,
-    persona_preset: config.persona_preset,
   }
 }
 
 const routingPersonaMtime = new Map()
-
-/** Project the web/routing persona switch onto every Claude kernel.json. Codex slots are left alone. */
-export function syncClaudeKernelConfigs(projectRoot, routing) {
-  if (!projectRoot) return { updated: 0, skipped: 0 }
-  let updated = 0
-  let skipped = 0
-  for (const { id } of listVms(projectRoot)) {
-    const vm = getVm(projectRoot, id)
-    if (!vm || isCodexVm(vm)) {
-      skipped += 1
-      continue
-    }
-    try {
-      const written = writeKernelConfig(projectRoot, vm, { routing })
-      if (written?.changed) updated += 1
-    } catch (error) {
-      skipped += 1
-      console.error(
-        JSON.stringify({
-          event: 'kernel_persona_sync_failed',
-          vm_id: id,
-          error: String(error?.message || error),
-        }),
-      )
-    }
-  }
-  return { updated, skipped }
-}
-
-/**
- * routing.json is the web-managed authority. When its mtime moves (panel PUT or an
- * external edit), rewrite Claude kernel.json so the kernel hot-reload sees the new preset.
- * Unchanged bytes are not rewritten, so a repeat read does not bump mtime.
- */
-export function syncClaudeKernelConfigsFromFile(projectRoot, routingFile) {
-  if (!projectRoot || !routingFile) return { updated: 0, skipped: true }
-  let mtimeMs
-  try {
-    mtimeMs = fs.statSync(routingFile).mtimeMs
-  } catch {
-    return { updated: 0, skipped: true }
-  }
-  if (routingPersonaMtime.get(routingFile) === mtimeMs) return { updated: 0, skipped: true }
-  let routing
-  try {
-    routing = JSON.parse(fs.readFileSync(routingFile, 'utf8'))
-  } catch {
-    return { updated: 0, skipped: true }
-  }
-  const result = syncClaudeKernelConfigs(projectRoot, routing)
-  routingPersonaMtime.set(routingFile, mtimeMs)
-  return result
-}

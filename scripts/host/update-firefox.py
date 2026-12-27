@@ -40,11 +40,6 @@ def run(command, timeout=600, stream=False):
     return result.stdout.strip()
 
 
-def default_base():
-    record = ROOT / '.runtime/claude-environment-20261108/release.json'
-    return json.loads(record.read_text())['image'] if record.is_file() else None
-
-
 def prepare(destination, base_image, extension_dir=None):
     if not isinstance(base_image, str) or not IMAGE_ID.fullmatch(base_image):
         raise ValueError('--base-image must be an immutable sha256 image ID with the official Codex runtime')
@@ -79,9 +74,6 @@ def prepare(destination, base_image, extension_dir=None):
         (destination / 'apt-cache/README.txt').write_text('Optional verified Debian package cache for isolated builds.\n')
         (destination / 'apt-lists').mkdir()
         (destination / 'apt-lists/README.txt').write_text('Optional Debian metadata; APT still verifies freshness and signatures.\n')
-        for name in ['claude-apt-cache', 'claude-apt-lists']:
-            (destination / name).mkdir()
-            (destination / name / 'README.txt').write_text('Optional cache for the original Claude runtime dependencies.\n')
         (destination / 'extensions/README.txt').write_text('Signed XPIs are downloaded only during image build.\n')
         if extension_dir:
             for name in extensions.EXTENSIONS:
@@ -112,9 +104,6 @@ def build(context, bundle, docker_context, build_proxy=None):
     if info['Id'] != base or info.get('Architecture') not in ['arm64', 'amd64']:
         raise ValueError('Base image is missing or incompatible')
     labels = info.get('Config', {}).get('Labels') or {}
-    claude = labels.get('vm2api.claude.runtime', '')
-    if claude not in ['', 'original-cli-v1']:
-        raise ValueError('Unsupported Claude runtime')
     proxy_args = []
     if build_proxy:
         from urllib.parse import urlsplit
@@ -131,13 +120,13 @@ def build(context, bundle, docker_context, build_proxy=None):
     iid = stage / 'image-id.txt'
     print('Building a new image on context ' + docker_context + '; no account container actions.', flush=True)
     print(run([*docker, 'build', '--iidfile', str(iid), '--build-arg', 'BASE_IMAGE=' + base,
-               '--build-arg', 'CLAUDE_RUNTIME=' + claude, *proxy_args, str(context)], timeout=3600, stream=True))
+               *proxy_args, str(context)], timeout=3600, stream=True))
     image = iid.read_text().strip()
     if not IMAGE_ID.fullmatch(image):
         raise ValueError('Builder returned invalid image ID')
     run([*docker, 'image', 'save', '--output', str(stage / 'image.tar'), image], timeout=1200)
     record = {'schema': 1, 'image': image, 'arch': info['Architecture'],
-              'version': 'Firefox ESR / Debian 13', 'claude_runtime': claude,
+              'version': 'Firefox ESR / Debian 13',
               'sha256': checksum(stage / 'image.tar')}
     (stage / 'release.json').write_text(json.dumps(record, indent=2))
     shutil.copy2(Path(__file__), stage / 'update-firefox.py')
@@ -150,7 +139,6 @@ def metadata(bundle):
     if (not isinstance(record, dict) or record.get('schema') != 1 or
             not isinstance(record.get('image'), str) or not IMAGE_ID.fullmatch(record['image']) or
             record.get('arch') not in ['arm64', 'amd64'] or
-            record.get('claude_runtime', '') not in ['', 'original-cli-v1'] or
             not isinstance(record.get('version'), str) or not record['version'] or
             not isinstance(record.get('sha256'), str) or
             not re.fullmatch('[a-f0-9]{64}', record['sha256'])):
@@ -192,14 +180,11 @@ def install(root, bundle, check=False):
         labels = image.get('Config', {}).get('Labels') or {}
         if (image['Id'] != record['image'] or image.get('Architecture') != record['arch'] or
                 labels.get('vm2api.browser.family') != 'firefox' or labels.get('vm2api.passkeys') != 'keepassxc' or
-                labels.get('vm2api.adblock') != 'ublock-origin' or
-                labels.get('vm2api.claude.runtime', '') != record.get('claude_runtime', '')):
+                labels.get('vm2api.adblock') != 'ublock-origin'):
             raise ValueError('Firefox image identity/capabilities mismatch')
     entry = {'id': 'firefox-' + record['image'][7:23], 'name': 'Firefox',
              'version': record['version'], 'arch': 'x64' if record['arch'] == 'amd64' else 'arm64',
              'image': record['image'], 'binary': '/opt/browser/firefox/firefox', 'network_policy': 2}
-    if record.get('claude_runtime'):
-        entry['claude_runtime'] = record['claude_runtime']
     changed = catalog['images'] != [entry]
     report = {'image_installed': image_installed, 'catalog_changed': False, 'catalog_change_required': changed,
               'container_actions': 0, 'service_restart': False, 'existing_profiles_changed': False}
@@ -290,7 +275,7 @@ def main():
         assets = ROOT / '.runtime/firefox-assets'
         extension_dir = args.extension_dir or (assets if all((assets / n).is_file() for n in
                                                 ['keepassxc-browser.xpi', 'ublock-origin.xpi']) else None)
-        result = prepare(args.context, args.base_image or default_base(), extension_dir)
+        result = prepare(args.context, args.base_image, extension_dir)
     print(json.dumps(result, ensure_ascii=False) if not isinstance(result, str) else result)
     if args.install and sys.platform != 'darwin':
         print('校验通过，未安装或修改浏览器目录。' if args.check else

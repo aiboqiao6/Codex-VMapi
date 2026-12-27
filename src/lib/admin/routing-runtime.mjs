@@ -11,32 +11,22 @@ import { validateGatewaySettingsPatch } from '../core/gateway-settings.mjs'
 import {
   listVms,
   getVm,
-  persistAccountTier,
   persistVmQuotaOverride,
   persistVmSessionSlots,
   persistVmMaxSessions,
-  setVmSchedulable,
 } from '../vm/vm-registry.mjs'
-import { normalizeInferenceConfig, normalizeSessionSlots, resolveInferenceEngine } from '../vm/slot-engine.mjs'
-import { slotExec } from '../vm/slot-runtime.mjs'
-import { maxRequestBytes, streamIdleTimeoutMs } from '../core/config.mjs'
+import { normalizeInferenceConfig, normalizeSessionSlots } from '../vm/slot-engine.mjs'
 
-import { accountTierKey, mergeTierMaps, normalizeTiers } from '../pool/quota-tiers.mjs'
+import { mergeTierMaps, normalizeTiers } from '../pool/quota-tiers.mjs'
 import { vmQuotaOverrideOf } from '../pool/vm-quota-override.mjs'
 import { setManualScheduleWins } from '../pool/schedule-policy.mjs'
 import { PoolScheduler, normalizePoolRouting } from '../pool/pool-scheduler.mjs'
-import { FailoverRunner } from '../pool/failover-runner.mjs'
 import { unitCircuit } from '../pool/unit-circuit.mjs'
-import { RateLimitService } from '../pool/rate-limit-service.mjs'
 import { AccountRuntimeRepo } from '../db/repos/account-runtime-repo.mjs'
 import { RequestAttemptsRepo } from '../db/repos/request-attempts-repo.mjs'
-import { normalizeOfficialCcConfig } from '../oauth/official-cc-bootstrap.mjs'
-import { normalizeHealthProbeConfig } from './health-probe.mjs'
 import { normalizeUsageProbeConfig } from '../oauth/usage-probe-monitor.mjs'
 import { mergeNotifyConfig } from './notify.mjs'
 import { normalizeLoggingConfig } from './request-log.mjs'
-import { markVmRefreshError } from '../oauth/oauth-credentials.mjs'
-import { shouldMarkMissingRefresh } from '../pool/schedule-eligibility.mjs'
 import {
   normalizeCodexRouting,
   normalizeInferenceWebsocket,
@@ -47,15 +37,10 @@ import {
   mergeOpenAIQuotaPolicy,
   normalizeOpenAIQuotaPolicy,
 } from '../pool/openai-quota-policy.mjs'
-import { rustKernelHealth } from '../transport/rust-kernel-client.mjs'
-import { requestKernelReloadWhenIdle, syncClaudeKernelConfigs } from '../transport/rust-kernel-supervisor.mjs'
 import { isCodexVm } from '../vm/vm-kind.mjs'
 import { syncCodexQuotaSchedule } from '../vm/vm-registry.mjs'
 import { wakeOpenAIWaiter } from '../pool/openai-account-runtime.mjs'
 import { normalizeVmConfig } from '../vm/machine-spec.mjs'
-import { syncWorkerTelemetry } from '../vm/vm-runtime.mjs'
-import { slotHost } from '../vm/slot-host.mjs'
-import { telemetryUploadInterval } from '../vm/worker-telemetry.mjs'
 
 export function createRoutingRuntime(ctx) {
   const getRouting = () => (typeof ctx.getRoutingConfig === 'function' ? ctx.getRoutingConfig() : ctx.routingConfig)
@@ -68,7 +53,6 @@ export function createRoutingRuntime(ctx) {
     if (typeof ctx.setPoolScheduler === 'function') ctx.setPoolScheduler(next)
     else ctx.poolScheduler = next
   }
-  const getHealth = () => (typeof ctx.getHealthMonitor === 'function' ? ctx.getHealthMonitor() : ctx.healthMonitor)
   const getUsage = () => ctx.usageProbeMonitor
   const getNotify = () => ctx.notifyMonitor
   const setRuntimeRepo = (next) => {
@@ -79,11 +63,6 @@ export function createRoutingRuntime(ctx) {
     if (typeof ctx.setAttemptsRepo === 'function') ctx.setAttemptsRepo(next)
     else ctx.attemptsRepo = next
   }
-  const setFailover = (next) => {
-    if (typeof ctx.setFailoverRunner === 'function') ctx.setFailoverRunner(next)
-    else ctx.failoverRunner = next
-  }
-
   function applyVmConcurrency(id, n, { override = true } = {}) {
     const vmPath = path.join(ctx.cfg.paths.project, 'vms', `${id}.json`)
     if (!fs.existsSync(vmPath)) return null
@@ -92,7 +71,6 @@ export function createRoutingRuntime(ctx) {
     vm.policy = { ...(vm.policy || {}), maxConcurrency: value, concurrencyOverride: override }
     vm.updated_at = new Date().toISOString()
     atomicWriteJson(vmPath, vm, { mode: 0o600 })
-    if (!isCodexVm(vm)) ctx.accountQuota.setMaxConcurrency(vm.claude?.account_uuid || vm.id, value, { override })
     return vm
   }
 
@@ -104,7 +82,6 @@ export function createRoutingRuntime(ctx) {
     vm.policy = { ...(vm.policy || {}), maxRpm: value, rpmOverride: override }
     vm.updated_at = new Date().toISOString()
     atomicWriteJson(vmPath, vm, { mode: 0o600 })
-    if (!isCodexVm(vm) && vm.claude) ctx.accountQuota.setMaxRpm(vm.claude.account_uuid || vm.id, value, { override })
     return vm
   }
 
@@ -163,12 +140,7 @@ export function createRoutingRuntime(ctx) {
   }
 
   function vmTierKey(vm) {
-    const stored = String(vm.account_tier || vm.claude?.account_tier || '').toLowerCase()
-    if (stored === 'pro' || stored === 'max') return stored
-    const acc = ctx.accountQuota.repo.get(vm.claude?.account_uuid || vm.account_uuid || vm.id)
-    const accountTier = accountTierKey(acc)
-    if (accountTier !== 'default') return accountTier
-    return vm.claude?.has_access || vm.has_token ? 'pro' : accountTier
+    return isCodexVm(vm) ? 'codex' : 'default'
   }
 
   function applyRoutingTierConcurrency(tiers) {
@@ -187,7 +159,6 @@ export function createRoutingRuntime(ctx) {
       if (storedVm?.policy?.concurrencyOverride) {
         skip.push(vm.id)
         if (vm.account_uuid) skip.push(vm.account_uuid)
-        if (vm.claude?.account_uuid) skip.push(vm.claude.account_uuid)
         applied.skipped += 1
         continue
       }
@@ -259,7 +230,6 @@ export function createRoutingRuntime(ctx) {
       if (storedVm?.policy?.rpmOverride) {
         skip.push(vm.id)
         if (vm.account_uuid) skip.push(vm.account_uuid)
-        if (vm.claude?.account_uuid) skip.push(vm.claude.account_uuid)
         applied.skipped += 1
         continue
       }
@@ -338,29 +308,6 @@ export function createRoutingRuntime(ctx) {
     }
   }
 
-  function applyOfficialCcRoutingBody(body, previous = null) {
-    if (!body || typeof body !== 'object' || body.official_cc == null) return
-    const routingConfig = getRouting()
-    routingConfig.official_cc = normalizeOfficialCcConfig({
-      ...(previous || {}),
-      ...body.official_cc,
-    })
-  }
-
-  function applyHealthProbeRoutingBody(body, previous = null) {
-    if (!body || typeof body !== 'object' || body.health_probe == null) return
-    const prev = previous && typeof previous === 'object' ? previous : {}
-    const next = body.health_probe && typeof body.health_probe === 'object' ? body.health_probe : {}
-    const routingConfig = getRouting()
-    routingConfig.health_probe = normalizeHealthProbeConfig({
-      ...prev,
-      ...next,
-      real: { ...(prev.real || {}), ...(next.real || {}) },
-      match: { ...(prev.match || {}), ...(next.match || {}) },
-    })
-    getHealth()?.setConfig(routingConfig.health_probe)
-  }
-
   function applyUsageProbeRoutingBody(body, previous = null) {
     if (!body || typeof body !== 'object' || body.usage_probe == null) return
     const routingConfig = getRouting()
@@ -378,59 +325,6 @@ export function createRoutingRuntime(ctx) {
     getNotify()?.setConfig(routingConfig.notify)
   }
 
-  function compatibilityTouchesKernel(compatibility) {
-    if (!compatibility || typeof compatibility !== 'object') return false
-    return (
-      Object.prototype.hasOwnProperty.call(compatibility, 'cache_ttl') ||
-      Object.prototype.hasOwnProperty.call(compatibility, 'persona_preset') ||
-      Object.prototype.hasOwnProperty.call(compatibility, 'cch_enabled')
-    )
-  }
-
-  function inferenceTouchesKernel(inference) {
-    if (!inference || typeof inference !== 'object') return false
-    return Object.prototype.hasOwnProperty.call(inference, 'session_idle_ttl_seconds')
-  }
-
-  function syncKernelPanelConfig(routingConfig) {
-    return syncClaudeKernelConfigs(ctx.cfg.paths.project, routingConfig)
-  }
-
-  // kernel.json hot-reloads, but the job watchdog reads its idle limit from env at start.
-  function reloadClaudeKernelsWhenIdle(routingConfig) {
-    const project = ctx.cfg.paths.project
-    let queued = 0
-    for (const { id } of listVms(project)) {
-      const vm = getVm(project, id)
-      if (!vm || isCodexVm(vm) || vm.status !== 'running') continue
-      if (resolveInferenceEngine(vm, routingConfig) !== 'rust') continue
-      if (requestKernelReloadWhenIdle(slotExec(project, vm)).ok) queued += 1
-    }
-    return queued
-  }
-
-  // The sidecar re-reads worker.json on mtime change, so a rewrite applies without a restart.
-  // Node slots read a pushed copy; that push is queued and only logged on failure.
-  function syncTelemetryUploadInterval(routingConfig) {
-    const project = ctx.cfg.paths.project
-    const applied = { updated: 0, queued: 0, skipped: 0, failed: [] }
-    for (const { id } of listVms(project)) {
-      const vm = getVm(project, id)
-      if (!vm || isCodexVm(vm)) continue
-      try {
-        if (!syncWorkerTelemetry(vm, project, routingConfig).wrote) {
-          applied.skipped += 1
-          continue
-        }
-        if (slotHost(vm).queueSyncRun(vm, path.join(project, 'vms', vm.id))) applied.queued += 1
-        else applied.updated += 1
-      } catch {
-        applied.failed.push(vm.id)
-      }
-    }
-    return applied
-  }
-
   function persistRoutingPatch(body = {}) {
     validateGatewaySettingsPatch(body, getRouting())
     validateConsoleSettingsPatch(body)
@@ -438,14 +332,9 @@ export function createRoutingRuntime(ctx) {
     if (hasCodexQuota) validateOpenAIQuotaPatch(body.codex.quota)
     validateInferenceWebsocketPatch(body)
     let routingConfig = getRouting()
-    const prevOfficialCc = routingConfig.official_cc
-    const prevHealthProbe = routingConfig.health_probe
     const prevUsageProbe = routingConfig.usage_probe
     const prevNotify = routingConfig.notify
     const prevTiers = routingConfig.tiers
-    const prevIdleMs = streamIdleTimeoutMs(routingConfig)
-    const prevRequestBytes = maxRequestBytes(routingConfig)
-    const prevUploadInterval = telemetryUploadInterval(routingConfig)
     setRouting(routingConfig)
     if (body.console) routingConfig.console = { ...(routingConfig.console || {}), ...body.console }
     if (body.providers) routingConfig.providers = { ...(routingConfig.providers || {}), ...body.providers }
@@ -504,14 +393,6 @@ export function createRoutingRuntime(ctx) {
       }
       routingConfig.vm = normalizeVmConfig(next)
     }
-    if (body.telemetry && Object.hasOwn(body.telemetry, 'upload_interval_seconds')) {
-      routingConfig.telemetry = {
-        ...(routingConfig.telemetry || {}),
-        upload_interval_seconds: telemetryUploadInterval({ telemetry: body.telemetry }),
-      }
-    }
-    applyOfficialCcRoutingBody(body, prevOfficialCc)
-    applyHealthProbeRoutingBody(body, prevHealthProbe)
     applyUsageProbeRoutingBody(body, prevUsageProbe)
     applyNotifyRoutingBody(body, prevNotify)
     routingConfig.tiers = normalizeTiers(
@@ -535,25 +416,10 @@ export function createRoutingRuntime(ctx) {
     ctx.stickyRouter.reloadConfig(routingConfig)
     ctx.accountQuota.reloadConfig(routingConfig)
     getPool()?.reloadConfig?.(poolSchedulerConfig())
-    const idleChanged = streamIdleTimeoutMs(routingConfig) !== prevIdleMs
-    const requestBytesChanged = maxRequestBytes(routingConfig) !== prevRequestBytes
-    // Body limit is applied once, when axum builds DefaultBodyLimit.
-    const kernelPersona =
-      compatibilityTouchesKernel(body.compatibility) ||
-      inferenceTouchesKernel(body.inference) ||
-      idleChanged ||
-      requestBytesChanged
-        ? syncKernelPanelConfig(routingConfig)
-        : null
-    // Stream idle / body-limit still need an idle restart; CCH and sticky-slot TTL hot-read kernel.json.
-    const kernelReload = idleChanged || requestBytesChanged ? reloadClaudeKernelsWhenIdle(routingConfig) : 0
-    const telemetrySync =
-      telemetryUploadInterval(routingConfig) !== prevUploadInterval ? syncTelemetryUploadInterval(routingConfig) : null
     // Pool and failover settings hot-reload into the live scheduler and runner.
     // Rebuilding them would drop the seat book and queues while their requests
     // still run (the panel sends `failover` with every routing save).
     if (body.pool) configureUnitCircuit(routingConfig)
-    if (body.failover) ctx.failoverRunner?.reloadConfig?.(routingConfig.failover || {})
     try {
       return {
         concurrency: applyRoutingTierConcurrency(routingConfig.tiers),
@@ -565,9 +431,6 @@ export function createRoutingRuntime(ctx) {
         openai_quota: hasCodexQuota
           ? applyRoutingOpenAIQuota(routingConfig.codex.quota)
           : { concurrency: 0, rpm: 0, sessions: 0, skipped: 0 },
-        kernel_persona: kernelPersona,
-        kernel_reload: kernelReload,
-        telemetry_sync: telemetrySync,
       }
     } catch (err) {
       console.error(
@@ -579,9 +442,6 @@ export function createRoutingRuntime(ctx) {
       return {
         concurrency: { skipped: 0 },
         rpm: { skipped: 0 },
-        kernel_persona: kernelPersona,
-        kernel_reload: kernelReload,
-        telemetry_sync: telemetrySync,
       }
     }
   }
@@ -668,25 +528,13 @@ export function createRoutingRuntime(ctx) {
     const routingConfig = getRouting()
     return {
       ...(routingConfig.pool || {}),
-      fable_max_per_account: Number(routingConfig.concurrency?.fable_max_per_account ?? 4),
       default_session_slots: normalizeSessionSlots(routingConfig.inference?.session_slots),
       default_max_per_account: Number(routingConfig.concurrency?.default_max_per_account ?? 2),
     }
   }
 
-  function storedAccountTier({ accountId = null, vmId = null, vm = null } = {}) {
-    let tier = vm?.claude?.account_tier || null
-    if (!tier && vmId) {
-      try {
-        tier = getVm(ctx.cfg.paths.project, vmId)?.claude?.account_tier || null
-      } catch {}
-    }
-    if (!tier && accountId) {
-      try {
-        tier = ctx.accountQuota.repo.get(accountId)?.unified?.account_tier || null
-      } catch {}
-    }
-    return String(tier || '').toLowerCase()
+  function storedAccountTier({ vm } = {}) {
+    return vmTierKey(vm)
   }
 
   function configureUnitCircuit(routingConfig) {
@@ -711,7 +559,6 @@ export function createRoutingRuntime(ctx) {
       stickyRouter: ctx.stickyRouter,
       accountQuota: ctx.accountQuota,
       runtimeRepo,
-      workerHealth: rustKernelHealth,
       config: poolSchedulerConfig(),
     })
     setPool(poolScheduler)
@@ -721,76 +568,10 @@ export function createRoutingRuntime(ctx) {
         poolScheduler.notifyCapacity()
       } catch {}
     }
-    const rateLimitService = new RateLimitService({
-      runtimeRepo,
-      accountQuota: ctx.accountQuota,
-      config: routingConfig.rate_limit || {},
-      onUsageProbe: ({ vmId }) => {
-        if (!vmId || typeof ctx.probeUsageOne !== 'function') return
-        Promise.resolve(ctx.probeUsageOne(vmId)).catch(() => {})
-      },
-    })
-    poolScheduler.rateLimitService = rateLimitService
-    const failoverRunner = new FailoverRunner({
-      scheduler: poolScheduler,
-      stickyRouter: ctx.stickyRouter,
-      attemptsRepo,
-      rateLimitService,
-      config: routingConfig.failover || {},
-      onProxyFailure: (vmId, reason) => {
-        ctx.proxyPool.reportRuntimeFailure(vmId, reason)
-      },
-      onFablePlanDenied: ({ selected }) => {
-        const accountId = selected?.accountId
-        if (accountId && selected?.model) {
-          try {
-            ctx.accountQuota.markModelUnsupported(accountId, selected.model)
-          } catch {}
-        }
-      },
-      onFableSuccess: ({ selected, model }) => {
-        const accountId = selected?.accountId
-        if (accountId) {
-          try {
-            ctx.accountQuota.setAccountTier(accountId, 'max')
-            ctx.accountQuota.clearModelUnsupported(accountId, model)
-          } catch {}
-        }
-        if (selected?.vmId) {
-          try {
-            persistAccountTier(ctx.cfg.paths.project, selected.vmId, 'max')
-          } catch {}
-        }
-      },
-      onCredentialFailure: ({ selected, policy }) => {
-        if (!selected?.vmId) return
-        const vmPath = path.join(ctx.cfg.paths.project, 'vms', `${selected.vmId}.json`)
-        if (policy?.reason === 'oauth_revoked' || policy?.reason === 'oauth_invalid_grant') {
-          try {
-            markVmRefreshError(vmPath, {
-              error: {
-                code: policy.reason === 'oauth_revoked' ? 'oauth_revoked' : 'invalid_grant',
-                message:
-                  policy.reason === 'oauth_revoked'
-                    ? 'OAuth access token has been revoked'
-                    : 'OAuth credential was rejected',
-              },
-            })
-          } catch {}
-          return
-        }
-        if (policy?.reason === 'oauth_no_refresh' && shouldMarkMissingRefresh(selected.vm)) {
-          setVmSchedulable(ctx.cfg.paths.project, selected.vmId, false, 'oauth_no_refresh')
-        }
-      },
-    })
-    setFailover(failoverRunner)
   }
 
   return {
     persistRoutingPatch,
-    applyOfficialCcRoutingBody,
-    applyHealthProbeRoutingBody,
     applyUsageProbeRoutingBody,
     applyNotifyRoutingBody,
     applyRoutingConcurrency,

@@ -12,14 +12,13 @@ import { api } from '@/lib/api'
 import {
   canRefreshCredential,
   credTypeOf,
-  supportsOfficialCc,
 } from '@/lib/cred-type'
-import { concInfo, fableCap, rpmInfo } from '@/lib/fable-status'
+import { concInfo, rpmInfo } from '@/lib/quota-status'
 import { usedPctOf } from '@/lib/format'
 import { compactEmail, isCodexVm } from '@/lib/vm-kind'
 import {
   accountStatus,
-  claudeTier,
+  accountPlan,
   poolStatus,
   restrictionCopy,
   vmRunning,
@@ -253,9 +252,9 @@ function VmDetailBody({
   }
   const u5 = usedPctOf(quotaSrc, '5h')
   const u7 = usedPctOf(quotaSrc, '7d')
-  const tierKey = claudeTier(vm).key
+  const tierKey = accountPlan(vm).key
   const now = useNow()
-  const conc = concInfo(vm, dash.data?.routing?.tiers, fableCap(dash.data))
+  const conc = concInfo(vm, dash.data?.routing?.tiers)
   const rpm = rpmInfo(vm, acc)
   const todayReadCache = Number(
     acc.today_cache_read_tokens ?? vm.today_cache_read_tokens ?? 0
@@ -273,17 +272,8 @@ function VmDetailBody({
   const todayHit = cacheHitPct(todayInput, todayReadCache, todayWriteCache)
   const today = vmTodayCounts(vm, data.usage)
   const credType = credTypeOf(vm)
-  const officialCc = supportsOfficialCc(vm)
   const canRefresh = isCodexVm(vm) && canRefreshCredential(vm)
-  // gateway 的 credential_mode_unsupported 在「手动初装」与「刷新凭证」下
-  // 语义不同，这里按各自来源给文案，提前禁用而不是等 400。
-  const refreshBlocked = !isCodexVm(vm)
-    ? 'Claude 凭据由容器内客户端刷新'
-    : credType === 'apikey'
-      ? 'Console API Key 不能刷新'
-      : credType === 'setup-token' && !vm.has_refresh
-        ? '官方 Setup Token（无 refresh）不能刷新'
-        : ''
+  const refreshBlocked = canRefresh ? '' : '此账号没有可刷新的凭证'
 
   return (
     <PageHeader
@@ -322,8 +312,8 @@ function VmDetailBody({
           <RuntimeChip vm={vm} className='text-[11px]' />
           <NodeChip nodeId={vm.node_id} className='text-[11px]' />
           <StatusMark tone={accountStatus(vm)} variant='pill' />
-          {claudeTier(vm).key !== 'none' ? (
-            <StatusMark tone={claudeTier(vm)} variant='pill' />
+          {accountPlan(vm).key !== 'none' ? (
+            <StatusMark tone={accountPlan(vm)} variant='pill' />
           ) : null}
           <Tooltip>
             <TooltipTrigger asChild>
@@ -434,7 +424,6 @@ function VmDetailBody({
             acc={acc}
             dash={dash}
             credType={credType}
-            officialCc={officialCc}
             u5={u5}
             u7={u7}
             tierKey={tierKey}
@@ -523,7 +512,6 @@ function VmDetailBody({
               vm={vm}
               credType={credType}
               isCodex={isCodexVm(vm)}
-              dataplane={vm.resolved_dataplane}
               schedule={
                 <ResidentAccountControls
                   key={`${vm.id}-${vm.account_health?.status === 'degraded'}`}
@@ -538,7 +526,6 @@ function VmDetailBody({
               <VmOpsTab
                 vm={vm}
                 proxy={proxy}
-                officialCc={officialCc}
                 credType={credType}
                 canRefresh={canRefresh}
                 refreshBlocked={refreshBlocked}

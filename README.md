@@ -5,7 +5,7 @@
   <a href="#快速启动"><img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2011-0078D4?style=flat-square&amp;labelColor=555555" alt="Platform: macOS | Windows 11"></a>
   <a href="#源码导览"><img src="https://img.shields.io/badge/Language-JS%20%2B%20TS%20%2B%20Go-00599C?style=flat-square&amp;labelColor=555555&amp;logo=javascript&amp;logoColor=white" alt="Language: JS + TS + Go"></a>
   <a href="web/package.json"><img src="https://img.shields.io/badge/Framework-React%2019-38C753?style=flat-square&amp;labelColor=555555&amp;logo=react&amp;logoColor=61DAFB" alt="Framework: React 19"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-1.0.3-F5A623?style=flat-square&amp;labelColor=555555" alt="Release: 1.0.3"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Release-1.0.6-F5A623?style=flat-square&amp;labelColor=555555" alt="Release: 1.0.6"></a>
 </p>
 <p align="center">
   <a href="#项目特点">项目特点</a> ·
@@ -25,7 +25,7 @@
 | **官方推理** | 网关将请求交给账号容器内的官方 Codex CLI，通过 `codex app-server` 管理会话、流式输出和工具调用。模型推理由 OpenAI 服务端完成。 | 浏览器用于登录授权。授权完成后，即使关闭浏览器，也能继续使用该账号推理。 |
 | **Passkey 管理器** | 容器内的 KeePassXC 通过 KeePassXC-Browser 扩展与独立浏览器连接。每个账号可以使用自己的加密密钥库（`.kdbx`）。 | 可在支持 Passkey 的网站为账号添加、保存和使用通行密钥。密钥库由你创建并解锁。 |
 | 多账号调度 | 根据额度和并发状态分配请求，同一会话优先沿用原账号。 | 在一个接口下管理多个账号，保留多轮对话上下文。 |
-| API 接入 | 默认使用 Responses 接口，支持 SSE 和 WebSocket 流式响应。可在路由设置中启用 Chat Completions 转换。 | 可直接接入兼容的编程工具和聊天客户端。 |
+| API 接入 | 仅支持 OpenAI / Codex 账号，默认使用 Responses 接口，支持 SSE 和 WebSocket 流式响应。可在路由设置中启用 Chat Completions 转换。 | 可直接接入兼容的编程工具和聊天客户端。 |
 | 用量统计 | 总览汇总近一小时的请求、错误和 Token 用量，包含缓存读取与写入。 | 可在统计页按账号和模型查看用量变化。 |
 | 在线更新 | 从配置的 Git 仓库检查版本，安装前校验文件并备份。 | 通过控制台更新网关，保留账号目录和数据库。 |
 
@@ -41,8 +41,12 @@
 
 ### 登录与额度保护
 
+在 **设置 → 额度保护** 中调整下列参数。保存后用于后续调度，不中断进行中的请求。
+
 - **登录保护**　新登录或重新登录后，账号默认暂停接收常规请求 **3 小时**。若此前授权失效，保护期结束后还需复测和人工评审。
-- **额度保护**　5 小时额度用量达到 **70%** 时，系统记下重置时间，从重置时起暂停调度 **5 小时**。例如，本轮在 14:00 重置，保护期就是 14:00 至 19:00。当前窗口的调度上限另算，默认 5 小时为 **95%**、每周为 **100%**，有可用额外点数时可放宽周限额。
+- **额度保护**　默认在 5 小时额度用量达到 **70%** 时，系统记下重置时间，从重置时起暂停调度 **5 小时**。例如，本轮在 14:00 重置，保护期就是 14:00 至 19:00。当前窗口的调度上限另算，默认 5 小时为 **95%**、每周为 **100%**，有可用额外点数时可放宽周限额。
+- **临近上限**　默认距 5 小时上限还有 **5 个百分点** 时，每次派发前重新读取额度，单账号并发降至 **1**。预留量设为 0 可关闭这项保护。额度缓存、后台同步间隔和额外点数有效期可单独调整。
+- **429 限流**　账号默认至少冷却 **60 秒**。上游返回的重试时间或已耗尽窗口的重置时间更晚时，按更晚的时间恢复。
 - **速刷模式**　开启后优先分配请求，并放宽工作时段、登录冷却和本地额度阈值。维护中、授权失效、已确认降智或仍受上游限流的账号仍会暂停调度。
 
 ### 上游模型超载处理

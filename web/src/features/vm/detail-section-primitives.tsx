@@ -1,4 +1,4 @@
-import { expiresAtToMs, fmtResetClock, resetCountdown } from '@/lib/fable-status'
+import { expiresAtToMs, fmtResetClock, resetCountdown } from '@/lib/quota-status'
 import { cn } from '@/lib/utils'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'

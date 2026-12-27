@@ -1,4 +1,4 @@
-import { resetCountdown } from '@/lib/fable-status'
+import { resetCountdown } from '@/lib/quota-status'
 import { cn } from '@/lib/utils'
 import { RISK_SOLID, riskFg, riskLevel } from './usage-meter'
 
@@ -52,7 +52,7 @@ export function AccountMiniColumn({
         )}
       </span>
       <span className='text-[9.5px] text-[color:var(--text-tertiary)]'>
-        {w.key === 'fable' ? 'F' : w.label}
+        {w.label}
       </span>
     </span>
   )
